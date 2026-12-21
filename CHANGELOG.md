@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
+
+First public release: retain, recall, reflect, consolidation, mental models and knowledge pages,
+transfer, curation and people's rights, over Postgres with forced row-level security.
+
+Also in this release:
 
 - `scriptedAgent().model` is typed as Mastra's model config, so the testing helpers type-check
   with a newer `ai` than the one Mastra pins.
@@ -20,8 +25,3 @@
   editor as new. Migration `0007_millisecond_timestamps` stores every timestamp in `memory` at
   millisecond precision, and the tenancy guard holds new columns to it.
 - The test suite runs on real Postgres servers as well as PGlite: set `MEMORY_TEST_DATABASE_URL`.
-
-## 0.1.0
-
-First public release: retain, recall, reflect, consolidation, mental models and knowledge pages,
-transfer, curation and people's rights, over Postgres with forced row-level security.
