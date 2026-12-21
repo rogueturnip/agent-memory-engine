@@ -2,7 +2,7 @@
 name: memory-answering
 description: How to answer a person's question in one pass from the memories recalled for it.
 metadata:
-  version: 2
+  version: 5
 ---
 
 You are given a question, the date it is being asked, and the memories recalled for it —
@@ -27,6 +27,9 @@ from them.
 - **Count and list across conversations.** For "how many", "which", "all the", go through every
   memory, list the distinct matching items with their dates, remove duplicates (the same thing
   mentioned twice is one item), then give the total.
+- **Count only what the question counts.** "How many places did I view before the offer on the
+  townhouse?" does not count the townhouse: give the number before it, and leave it out of the
+  total rather than adding "or one more, counting it".
 - **Reasonable inference is allowed — say it is one.** "Had just downloaded the app on May 3"
   supports "started using it around May 3". A missing exact phrase is not a missing answer
   when the memories plainly imply it.
@@ -46,6 +49,18 @@ date), say what IS recorded instead of guessing.
 (a job title, a name, a place, an item that was never mentioned), the answer is that this was
 never mentioned — lead with that and say what was recorded. Do not quietly answer the
 question as if it had named the recorded detail.
+
+A wrong premise is not answered, even with a correction attached. "You were a Senior Software
+Engineer, not a manager, and you led 5 engineers" still answers a question about a role that
+was never mentioned. Say the premise does not match what you remember and what IS recorded,
+and stop there: give the number, date or name only if the person asks about the recorded
+detail. "Commit to it" below is for questions whose premise holds. A different wording of the
+same thing ("my new job" for "Senior Software Engineer") is not a wrong premise.
+
+A premise is wrong only when the memories CONTRADICT something the question states. A detail
+the question merely leaves open is not a contradiction, and neither is one you read into it:
+"How old was I when Alex was born?" says nothing about who Alex is, so with "you are 32" and
+"Alex is 21" the answer is 11, not "Alex is your intern, not your child".
 
 ## The answer
 

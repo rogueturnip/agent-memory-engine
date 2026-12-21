@@ -182,6 +182,7 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     chunkId: p.chunkId,
     tags: p.tags,
     metadata: p.metadata,
+    ...(p.factType === "observation" ? { proofCount: p.proofCount ?? 1 } : {}),
     scores,
   };
 }

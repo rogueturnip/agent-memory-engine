@@ -120,3 +120,15 @@ describe("generated catalog", () => {
     expect(readFileSync(GENERATED, "utf8")).toBe(renderCatalog(collectSkills()));
   });
 });
+
+describe("one-pass answering", () => {
+  it("loads the temporal rules with the answering skill, not only on demand", async () => {
+    // The one-pass answerer has no skill tool, so an on-demand skill never
+    // reached it: "a month that overlaps the period counts" was never read, and
+    // LongMemEval 3a704032 left out a plant "from my sister last month".
+    const { SKILL_RULES } = await import("../engine");
+    const { SKILL_CATALOG } = await import("../skills/catalog.generated");
+    const names = new SkillRegistry(SKILL_CATALOG, SKILL_RULES).resolve("reflector", { phase: "answer" }).preactivated.map((s) => s.name);
+    expect(names).toEqual(["memory-answering", "temporal-questions"]);
+  });
+});

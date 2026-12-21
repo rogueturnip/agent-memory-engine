@@ -3,7 +3,7 @@ import { createMemoryEngine, type MemoryEngine } from "../../../src/engine";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../../src/testing";
 import { hashEmbedder, scriptedAgent } from "../../../src/testing/models";
 import { heldOutSample, isAbstention, parseLmeDate, sampleFromSpec, stratifiedSample, type LmeQuestion } from "../dataset";
-import { judgeLabel, judgePrompt } from "../judge";
+import { judgeByVote, judgeLabel, judgePrompt } from "../judge";
 import { askAndJudge, ingest, runSet, scopeFor, summarize, withRetry, type EvalDeps } from "../run";
 
 const q = (id: string, type: LmeQuestion["question_type"], fact: string, question: string, answer: string): LmeQuestion => ({
@@ -65,6 +65,22 @@ describe("judge (LongMemEval's own prompts)", () => {
   it("labels like the reference: correct when the reply contains yes", () => {
     expect(judgeLabel("Yes.")).toBe(true);
     expect(judgeLabel("no")).toBe(false);
+  });
+
+  it("takes the majority of three verdicts, and stops once two agree", async () => {
+    // One gpt-6.2-sol call split "no / no / yes" on the same answer (gpt4_7fce9456).
+    const scripted = (replies: string[]) => {
+      let i = 0;
+      return { calls: () => i, judge: async () => ({ text: replies[i++]!, usage: { inputTokens: 10, outputTokens: 1 } }) };
+    };
+    const split = scripted(["no", "yes", "yes"]);
+    const v = await judgeByVote(split.judge, "P");
+    expect(v).toEqual({ correct: true, replies: ["no", "yes", "yes"], usage: { inputTokens: 30, outputTokens: 3 } });
+    const agree = scripted(["yes", "yes", "no"]);
+    expect((await judgeByVote(agree.judge, "P")).correct).toBe(true);
+    expect(agree.calls()).toBe(2);
+    const no = scripted(["no", "no"]);
+    expect((await judgeByVote(no.judge, "P")).correct).toBe(false);
   });
 });
 

@@ -95,6 +95,12 @@ export interface ReflectResult {
   directivesApplied: { id: string; name: string; content: string }[];
   /** The answer is longer than `maxTokens` even after the rewrite. Reported, never fatal. */
   overLength: boolean;
+  /**
+   * The model's own verdict that memory does not hold the answer: the text is
+   * a "not recorded", not an answer. From `done`'s `answer_found`, or from
+   * `answer_ready`'s when synthesis wrote the text. A missing flag reads as found.
+   */
+  abstained: boolean;
   /** How the answer was written. */
   path: "closing" | "synthesis" | "map-reduce";
   usage: { inputTokens: number; outputTokens: number };
@@ -441,6 +447,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       structuredOutputError,
       directivesApplied: applied,
       overLength,
+      abstained: payload ? !payload.answerFound : loop.ready?.answerFound === false,
       path,
       usage,
       toolTrace: state.trace.map((t) => ({ tool: t.tool, args: t.args, output: t.output, ...(t.error ? { error: t.error } : {}) })),

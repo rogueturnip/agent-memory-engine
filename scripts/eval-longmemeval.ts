@@ -6,6 +6,7 @@
  *   … --no-consolidate            score raw facts only (no observations), to measure what consolidation adds
  *   … --answer reflect            answer with engine.reflect (the tool-using agent) instead of one recall + an answerer
  *   … --held-out-from 1           a fresh sample disjoint from seed 1's, to check changes tuned on that set
+ *   … --keep-covered-facts        keep raw facts an observation already covers (the engine drops them by default)
  *
  * Costs real money (every question's history is extracted by a model), so it
  * is never part of CI. Start with a small `--sample` to price a full run.
@@ -15,7 +16,7 @@
  *   MEMORY_EVAL_EXTRACTOR     the engine's extractor   (default vercel/anthropic/claude-haiku-5.5)
  *   MEMORY_EVAL_CONSOLIDATOR  facts → observations     (default: the extractor)
  *   MEMORY_EVAL_ANSWER        the answering model      (default vercel/anthropic/claude-haiku-5.5)
- *   MEMORY_EVAL_JUDGE         the judge                (default vercel/openai/gpt-4o-2024-08-06 — LongMemEval's reference)
+ *   MEMORY_EVAL_JUDGE         the judge                (default JUDGE_MODEL in evals/longmemeval/judge.ts)
  *   MEMORY_EVAL_EMBEDDER      embeddings               (default openai/text-embedding-3-small, 1536 dims)
  *
  * The data is cached in ~/.cache/agent-memory-engine-evals (downloaded on first use, never committed).
@@ -34,7 +35,7 @@ import { createTestDatabase } from "../src/testing";
 import type { SqlPool } from "../src/db";
 import { renderAll } from "../src/migrations";
 import { DATASET_URL, VARIANTS, heldOutSample, loadQuestions, type Variant } from "../evals/longmemeval/dataset";
-import { JUDGE_REFERENCE, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL, JUDGE_REFERENCE, JUDGE_SETTINGS, JUDGE_VOTES } from "../evals/longmemeval/judge";
 import { runSet, summarize, type QuestionResult, type Summary, type Usage } from "../evals/longmemeval/run";
 
 const DIMENSIONS = 1536;
@@ -71,8 +72,8 @@ async function main() {
       chunks: { type: "boolean" },
       /** `time`: hand the answerer its memories oldest first instead of by relevance. */
       order: { type: "string", default: "relevance" },
-      /** Recall drops raw facts an observation in the result already covers (§11). */
-      "prefer-observations": { type: "boolean" },
+      /** Keep raw facts an observation already covers. The engine drops them by default (§11). */
+      "keep-covered-facts": { type: "boolean" },
       /** Let the answerer reason before it writes (Anthropic thinking / OpenAI reasoning effort). */
       think: { type: "boolean" },
       /** `basic`: the two-line instruction. `skill`: the memory-answering skill. */
@@ -106,7 +107,7 @@ async function main() {
   const models = {
     extractor: process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
     answer: process.env.MEMORY_EVAL_ANSWER ?? HAIKU,
-    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/openai/${JUDGE_REFERENCE.model}`,
+    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/${JUDGE_MODEL}`,
     embedder: process.env.MEMORY_EVAL_EMBEDDER ?? "openai/text-embedding-3-small",
     consolidator: process.env.MEMORY_EVAL_CONSOLIDATOR ?? process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
   };
@@ -204,7 +205,7 @@ async function main() {
         const out = await judge.generate(prompt, { modelSettings: { temperature: JUDGE_SETTINGS.temperature, maxOutputTokens: JUDGE_SETTINGS.maxTokens } });
         return { text: out.text, usage: usageOf(out.usage) };
       },
-      recall: { maxTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, order: values.order === "time" ? "time" : "relevance", preferObservations: values["prefer-observations"] === true },
+      recall: { maxTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, order: values.order === "time" ? "time" : "relevance", preferObservations: values["keep-covered-facts"] ? false : undefined },
       ingestConcurrency: Number(values.concurrency),
       sessionConcurrency: Number(values["session-concurrency"]),
       cache: {
@@ -282,10 +283,11 @@ function report(meta: Meta, s: Summary): string {
     .sort()
     .map(([t, v]) => `| ${t} | ${v.n} | ${v.accuracy ?? "—"}% |`);
   const deviation =
-    meta.models.judge.endsWith(JUDGE_REFERENCE.model) ? "" : `\n> **Judge differs from LongMemEval's reference (${JUDGE_REFERENCE.model}); this score is not directly comparable with published ones.**\n`;
+    (meta.models.judge.endsWith(JUDGE_REFERENCE.model) ? "" : `\n> **Judge differs from LongMemEval's reference (${JUDGE_REFERENCE.model}); this score is not directly comparable with published ones.**\n`) +
+    `\n> Each answer is the majority of ${JUDGE_VOTES} judge verdicts (the reference takes one).\n`;
   return `# LongMemEval — ${meta.variant}, ${meta.sample} questions
 ${deviation}
-Judge: \`${meta.models.judge}\`, temperature ${JUDGE_SETTINGS.temperature}, max ${JUDGE_SETTINGS.maxTokens} output tokens (reference: ${JUDGE_REFERENCE.maxTokens}; the API minimum is 16 — cannot change a yes/no label).${s.errors ? ` **${s.errors} question(s) errored and are scored wrong.**` : ""}
+Judge: \`${meta.models.judge}\`, temperature ${JUDGE_SETTINGS.temperature}, max ${JUDGE_SETTINGS.maxTokens} output tokens, LongMemEval's judge prompts.${s.errors ? ` **${s.errors} question(s) errored and are scored wrong.**` : ""}
 
 **Accuracy: ${s.accuracy ?? "—"}%** · abstention ${s.abstention.accuracy ?? "—"}% (${s.abstention.n}) · evidence recall ${s.evidenceRecall ?? "—"}% · **leaked facts: ${s.leakedFacts}** ${s.leakedFacts === 0 ? "(pass)" : "(FAIL)"}
 

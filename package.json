@@ -51,6 +51,7 @@
     "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "check": "bun run check-types && bun run lint && bun run test && bun run build && bun run check:package",
+    "check:consumer": "bash scripts/check-consumer.sh",
     "check:package": "bun scripts/check-package.ts",
     "skills:build": "bun scripts/build-skills.ts",
     "eval:longmemeval": "bun scripts/eval-longmemeval.ts",

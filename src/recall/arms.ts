@@ -477,20 +477,34 @@ function bucketDate(r: DatedRow): Date | null {
   return r.occurredStart ?? r.mentionedAt ?? r.occurredEnd;
 }
 
-/** §8.3 best date: midpoint of a full occurred range, else either end, else mentioned_at. */
-function bestDate(r: DatedRow): Date | null {
-  if (r.occurredStart && r.occurredEnd) return new Date((r.occurredStart.getTime() + r.occurredEnd.getTime()) / 2);
-  return r.occurredStart ?? r.occurredEnd ?? r.mentionedAt;
+/** How on time one instant is for the window: 1 inside, falling to 0 at half the window past the nearest edge. */
+function instantProximity(t: number, w: TimeWindow): number {
+  const start = w.start.getTime();
+  const end = w.end.getTime();
+  if (t >= start && t <= end) return 1;
+  const half = (end - start) / 2;
+  // A zero-length window has no scale to decay over: only its own instant is on time.
+  if (half <= 0) return 0;
+  return 1 - Math.min(Math.abs(t - (t < start ? start : end)) / half, 1);
 }
 
-/** §8.3. Null when the row has no usable date (callers pick 0.5 or 0.3). */
+/**
+ * §8.3. Null when the row has no usable date (callers pick 0.5 or 0.3).
+ *
+ * Measured to the window, not its midpoint: from the midpoint, a fact on the
+ * window's edge scored 0, so "last month" pushed down what happened 29 days
+ * ago. A full occurred range (a trip, a month-level date) is on time when it
+ * overlaps the window, and otherwise counts from its nearer end.
+ */
 export function proximity(r: DatedRow, w: TimeWindow): number | null {
-  const d = bestDate(r);
-  if (!d) return null;
-  const span = w.end.getTime() - w.start.getTime();
-  if (span <= 0) return 1;
-  const mid = w.start.getTime() + span / 2;
-  return 1 - Math.min(Math.abs(d.getTime() - mid) / (span / 2), 1);
+  if (r.occurredStart && r.occurredEnd) {
+    const s = r.occurredStart.getTime();
+    const e = r.occurredEnd.getTime();
+    if (s <= w.end.getTime() && e >= w.start.getTime()) return 1;
+    return instantProximity(e < w.start.getTime() ? e : s, w);
+  }
+  const d = r.occurredStart ?? r.occurredEnd ?? r.mentionedAt;
+  return d ? instantProximity(d.getTime(), w) : null;
 }
 
 /** §8.2: 8 time buckets, round-robin by similarity rank, 10 picks. Pool is similarity-ordered. */

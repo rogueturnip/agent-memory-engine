@@ -23,7 +23,7 @@ import { createMemoryEngine } from "../src/engine";
 import type { SqlPool } from "../src/db";
 import { VARIANTS, loadQuestions, parseLmeDate, sampleFromSpec } from "../evals/longmemeval/dataset";
 import { evidenceTurns, findFact } from "../evals/longmemeval/fact-judge";
-import { JUDGE_REFERENCE } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL } from "../evals/longmemeval/judge";
 import { VIEWER, scopeFor } from "../evals/longmemeval/run";
 
 type Bucket = "not-stored" | "not-recalled" | "recalled";
@@ -69,7 +69,7 @@ async function main() {
         }
       : {}),
   });
-  const judge = new Agent({ id: "fact-recall-judge", name: "fact-recall-judge", model: `vercel/openai/${JUDGE_REFERENCE.model}`, instructions: "You are a strict grader." });
+  const judge = new Agent({ id: "fact-recall-judge", name: "fact-recall-judge", model: `vercel/${JUDGE_MODEL}`, instructions: "You are a strict grader." });
 
   const rows: { questionId: string; type: string; turn: string; bucket: Bucket; recalledCount: number }[] = [];
   const queue = [...questions];

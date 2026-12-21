@@ -138,7 +138,7 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   enableGraphRetrieval: true,
   enableTemporalRetrieval: true,
   enableReranking: true,
-  recallPreferObservations: false,
+  recallPreferObservations: true,
   recallBudgetFunction: "fixed",
 };
 

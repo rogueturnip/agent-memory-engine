@@ -1,7 +1,9 @@
 /**
  * Checks the built package the way a host will see it, before it is published:
- * every export in package.json loads from `dist`, and nothing that ships names
- * an application it came from.
+ * every export in package.json loads from `dist`, nothing that ships names an
+ * application it came from, and nothing that ships holds a credential or reads
+ * one from the environment: keys for models (judges included) always come from
+ * the host that sets the engine up, through its options.
  *
  *   bun run build && bun scripts/check-package.ts
  */
@@ -9,6 +11,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { scanSensitive } from "../src/retain/defense";
 
 const ROOT = join(import.meta.dirname, "..");
 const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
@@ -42,12 +45,18 @@ const HOST_NAME_HASHES = new Set([
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const walk = (p: string): string[] => (statSync(p).isDirectory() ? readdirSync(p).flatMap((n) => walk(join(p, n))) : [p]);
 for (const shipped of pkg.files.map((f) => join(ROOT, f)).filter(existsSync).flatMap(walk)) {
-  const words = new Set(readFileSync(shipped, "utf8").toLowerCase().match(/[a-z0-9]+/g) ?? []);
-  if ([...words].some((w) => HOST_NAME_HASHES.has(sha256(w)))) problems.push(`${shipped.slice(ROOT.length + 1)} names a host application`);
+  const name = shipped.slice(ROOT.length + 1);
+  const text = readFileSync(shipped, "utf8");
+  const words = new Set(text.toLowerCase().match(/[a-z0-9]+/g) ?? []);
+  if ([...words].some((w) => HOST_NAME_HASHES.has(sha256(w)))) problems.push(`${name} names a host application`);
+  // Code that reads the environment would pick up a key the host never passed.
+  if (/\.(c|m)?js$/.test(name) && /\bprocess\s*\.\s*env\b/.test(text)) problems.push(`${name} reads process.env`);
+  // The engine's own secret detector, over everything that ships.
+  for (const hit of scanSensitive(text)) problems.push(`${name} holds what looks like a credential (${hit.category})`);
 }
 
 if (problems.length > 0) {
   console.error(problems.join("\n"));
   process.exit(1);
 }
-console.log(`package ok: ${Object.keys(pkg.exports).length} exports, no host names`);
+console.log(`package ok: ${Object.keys(pkg.exports).length} exports, no host names, no credentials, no environment reads`);

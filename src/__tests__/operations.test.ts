@@ -340,8 +340,11 @@ describe("sweep", () => {
     });
     const scope = await freshBank("org:sweep");
     const { id } = await q.submit(scope, { kind: "ok", payload: {} }); // delivery failed silently
+    // Lost a minute ago. Sweeping at once with a 0 ms grace raced the clock: the
+    // submit and the sweep could read the same now(), and the query wants updated_at < now() - grace.
+    await withScope(db.pool, scope, SYSTEM, (tx) => tx.query(`UPDATE memory.memory_operations SET updated_at = now() - interval '1 minute' WHERE id = $1`, [id]));
     const healthy = queue();
-    const out = await healthy.sweep({ graceMs: 0, staleMs: 3_600_000 });
+    const out = await healthy.sweep({ graceMs: 30_000, staleMs: 3_600_000 });
     expect(out.resent).toBeGreaterThanOrEqual(1);
     expect(sent.map((m) => m.id)).toContain(id);
   });

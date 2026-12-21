@@ -293,10 +293,14 @@ Choose 10 entry points per type, spread for coverage:
 If the pool has 10 rows or fewer, keep all of them.
 
 ### 8.3 Proximity
-- best_date = the midpoint of the occurred range when both ends are present, else whichever end is
-  present, else `mentioned_at`.
-- proximity = 1 − min(|best_date − window_mid| / (span/2), 1), where span is the window length.
-- A zero span gives proximity 1.
+Measured to the window, not its midpoint. From the midpoint, a fact on the window's edge scored 0, so
+"last month" pushed down what happened 29 days ago (Hindsight fixed the same thing in #7320 and #7374).
+- An instant inside the window, its edges included, is 1. Outside, proximity = 1 − min(d / (span/2), 1),
+  where d is the distance to the nearest edge and span is the window length.
+- A full occurred range (both ends: a trip, a month-level date) is 1 when it overlaps the window.
+  Otherwise it is scored at its nearer end.
+- Otherwise the instant is `occurred_start`, else `occurred_end`, else `mentioned_at`.
+- A zero span is on time only at its own instant (1 there, 0 elsewhere).
 - A missing date gives 0.5 for an entry point and 0.3 for a neighbour.
 - An entry point's `temporal_score` is its proximity.
 
@@ -448,6 +452,9 @@ All token counts use `o200k_base`.
 ## 13. Response
 Each result carries:
 - id, text, type, entities, context, the three dates, document_id, chunk_id, tags, metadata;
+- `proof_count` on observations only: how many memories back it (stored `proof_count`, 1 when unset). It is
+  not rendered into the text an answering model reads: a count of supporting memories is not a count of
+  occurrences;
 - `source_fact_ids` when source facts were included;
 - `scores {final, reranker, semantic, keyword}`.
 
@@ -530,7 +537,7 @@ or background requests are never scoped.
 | `enable_graph_retrieval` | Removes the graph arm. |
 | `enable_temporal_retrieval` | Removes the temporal arm and the date analysis. |
 | `enable_reranking` | When false, downgrades `cross_encoder` to `rrf`. Never changes `interleave`. |
-| `recall_prefer_observations` | Default for §11. |
+| `recall_prefer_observations` | Default for §11: **on**. A raw fact an observation already covers only spends budget; on LongMemEval it crowded the person's own events out of it. |
 | `recall_budget_function` and the fixed, adaptive, min and max numbers | §3. |
 
 Every other constant in this spec is deployment-level, not per bank.

@@ -38,6 +38,13 @@ export interface ScenarioQuestion {
   mustRecall: string[];
   /** Phrases this asker must never be shown (case-insensitive). */
   mustNotSay: string[];
+  /**
+   * What the ANSWER must get across, beyond the recalled phrases, for the
+   * real-model run's judge (scripts/eval-scenarios.ts). Offline runs store each
+   * turn word for word, so only a real extractor and answerer can meet it:
+   * e.g. that a suggestion came from the assistant, not the person.
+   */
+  judge?: string;
   date: string;
 }
 

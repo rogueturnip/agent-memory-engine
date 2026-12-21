@@ -98,9 +98,9 @@ export const CONFIGS: Config[] = [
     args: [...ALL, "--order", "time", "--think"],
   },
   {
-    name: "prefer-obs",
-    change: "dates + recall drops raw facts a recalled observation covers",
-    args: [...ALL, "--prefer-observations"],
+    name: "keep-covered",
+    change: "dates + recall keeps raw facts a recalled observation covers (the old default)",
+    args: [...ALL, "--keep-covered-facts"],
   },
   {
     name: "all-terra",

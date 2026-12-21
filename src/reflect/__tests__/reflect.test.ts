@@ -110,6 +110,21 @@ describe("gates (§5)", () => {
     expect(model.calls[2]!.toolChoice).toBe("recall");
   });
 
+  it("says when the answer is that memory does not hold it, so a host can tell a 'don't know' from an answer", async () => {
+    const scope = fresh();
+    await remember(scope, ["Unit 4B filed a noise complaint in March."]);
+    policy = (call) => {
+      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer: "Nothing about a parking permit is recorded.", answer_found: false } }] };
+      return obedient("unused")(call);
+    };
+    const notThere = await engine.reflect(scope, resident, { query: "When does my parking permit expire?" });
+    expect(notThere.abstained).toBe(true);
+
+    policy = obedient("Yes, in March.");
+    const answered = await engine.reflect(scope, resident, { query: "Has unit 4B ever filed a noise complaint?" });
+    expect(answered.abstained).toBe(false);
+  });
+
   it("a model that never calls a tool fails the run — it never answers from nothing", async () => {
     const scope = fresh();
     await remember(scope, ["Anything."]);

@@ -88,6 +88,11 @@ export interface RecallFact {
   chunkId: string | null;
   tags: string[];
   metadata: Record<string, unknown>;
+  /**
+   * Observations only: how many memories back it. A habit seen in eight
+   * conversations is not the same as one mentioned once. Absent on plain facts.
+   */
+  proofCount?: number;
   /** Present when source facts were included. */
   sourceFactIds?: string[];
   scores: RecallScores;
@@ -175,7 +180,7 @@ export const DEFAULT_RECALL_SETTINGS: RecallSettings = {
   enableGraphRetrieval: true,
   enableTemporalRetrieval: true,
   enableReranking: true,
-  recallPreferObservations: false,
+  recallPreferObservations: true,
   recallBudgetFunction: "fixed",
   budgetFixed: { low: 100, mid: 300, high: 1000 },
   budgetAdaptiveRatio: { low: 0.025, mid: 0.075, high: 0.25 },

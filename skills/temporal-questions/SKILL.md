@@ -2,7 +2,7 @@
 name: temporal-questions
 description: Load for questions about time — how long ago, since when, before or after, in what order, what was true as of a date, or how many times something happened in a period.
 metadata:
-  version: 1
+  version: 3
 ---
 
 ## Anchor on the asking date
@@ -10,6 +10,27 @@ metadata:
 Every relative phrase — "how many days ago", "last month", "this year", "recently" — is
 measured from the date the question is asked (given to you as Today), never from your own
 sense of the present.
+
+## Reading a memory's date
+
+Each memory starts with its dates in brackets:
+
+- `[Mon, Mar 20, 2023]` — when it HAPPENED. It was also said that day.
+- `[Sat, May 20, 2023; mentioned Tue, May 23, 2023]` — happened on the first date, said on the second.
+- `[April 2023]` or `[2023]` — happened some time in that month or year; the exact day is unknown.
+- `[mentioned Tue, May 23, 2023]` — only when it was said; it has no date of its own.
+
+A date inside the text names something else: "read the March 15 issue" on `[Mon, Mar 20, 2023]`
+was read on March 20, not on the issue's date.
+
+"On March 20 the user said they read it" dates the reading to March 20: a memory that reports
+what the person did on a date dates the doing, unless it says it happened earlier ("had read it
+last week"). Answer "12 days ago", not "at least 12 days ago".
+
+A month or year that overlaps the period asked about counts as inside it. "Got it from my
+sister in April" is in "the last month" asked on May 28, since April 28–30 is in that month;
+count it and say its date is approximate. Leave it out only when the whole month or year
+falls outside the period.
 
 ## As-of questions
 

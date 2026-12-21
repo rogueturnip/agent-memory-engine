@@ -5,7 +5,7 @@ import { uuidv7 } from "../../ids";
 import { SYSTEM, visibilityColumns, type MemoryScope, type Viewer, type Visibility } from "../../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../testing";
 import { countTokens } from "../../tokens";
-import { capQueryTerms, runGraphArm, runSemanticAndBm25, runTemporalArm, tokenizeQuery, vectorLiteral, type ArmFilters } from "../arms";
+import { capQueryTerms, runGraphArm, runSemanticAndBm25, runTemporalArm, tokenizeQuery, vectorLiteral, type ArmFilters, type TemporalRow } from "../arms";
 import { recall, type RecallDeps } from "../index";
 import type { RecallRequest, RecallSettings, Reranker } from "../types";
 
@@ -281,6 +281,17 @@ describe("each arm finds what it should", () => {
     expect(ids(r)).toContain(obs.o2);
     expect(r.results.find((x) => x.id === obs.o2)!.scores.semantic).toBeNull();
   });
+
+  it("an observation says how many memories back it; a plain fact carries no count", async () => {
+    // The covered fact is kept, to compare it with its observation.
+    const r = await recall(deps(), A("obs"), resident, { query: "mower maintenance", types: ["observation", "world"], preferObservations: false });
+    const byId = new Map(r.results.map((x) => [x.id, x]));
+    expect(byId.get(obs.o1!)!.proofCount).toBe(3);
+    expect(byId.get(obs.o2!)!.proofCount).toBe(1);
+    const fact = r.results.find((x) => x.type === "world");
+    expect(fact, "the query found no plain fact to compare with").toBeDefined();
+    expect(fact!.proofCount).toBeUndefined();
+  });
 });
 
 describe("fusion and reranking", () => {
@@ -351,6 +362,16 @@ describe("prefer observations, budgets and includes", () => {
     expect(ids(on)).not.toContain(obs.w1);
   });
 
+  it("drops the facts an observation covers by default; a bank or a request can keep them", async () => {
+    // Long raw facts crowded the member's own events out of the token budget
+    // (LongMemEval 2ce6a0f2); the observation already says what they say.
+    const byDefault = await recall(deps(), A("obs"), resident, { query: "mower maintenance" });
+    expect(ids(byDefault)).toContain(obs.o1);
+    expect(ids(byDefault)).not.toContain(obs.w1);
+    const bankOff = await recall(deps({ recallPreferObservations: false }), A("obs"), resident, { query: "mower maintenance" });
+    expect(ids(bankOff)).toContain(obs.w1);
+  });
+
   it("source facts, entities and chunks", async () => {
     const r = await recall(deps(), A("obs"), resident, {
       query: "mower maintenance",
@@ -369,7 +390,8 @@ describe("prefer observations, budgets and includes", () => {
 
   it("chunks are dropped when a tag filter hides their document", async () => {
     const ask = (f: Partial<RecallRequest>) =>
-      recall(deps(), A("obs"), resident, { query: "mower maintenance", include: { chunks: {}, entities: null }, ...f });
+      // Covered facts kept: the chunk test needs the raw fact w1 alongside its observation.
+      recall(deps(), A("obs"), resident, { query: "mower maintenance", preferObservations: false, include: { chunks: {}, entities: null }, ...f });
     // No filter: the chunk comes back.
     const none = await ask({});
     expect(Object.keys(none.chunks ?? {})).toEqual(["c1"]);
@@ -444,11 +466,16 @@ describe("visibility: no arm ever returns a row the viewer may not see", () => {
       withScope(db.pool, A("temporal"), v, (tx) =>
         runTemporalArm(tx, A("temporal"), { types: ["world"], embedding: vectorLiteral(Q), window, filters: noFilters, budget: 50 }),
       );
-    const b = (await arm(board)).sort((x, y) => y.temporalScore - x.temporalScore);
+    // The entry point sits on the window's first instant, so it is on time (1); the
+    // ranking under test is among the rows spreading reached from it.
+    const spread = (rows: TemporalRow[]) => rows.filter((x) => x.id !== temporal.e1).sort((x, y) => y.temporalScore - x.temporalScore);
+    const all = await arm(board);
+    expect(all.find((x) => x.id === temporal.e1)!.temporalScore).toBe(1);
+    const b = spread(all);
     expect(b[0]!.id).toBe(temporal.th);
     expect(b[0]!.temporalScore).toBeCloseTo(0.7, 10); // 1.0 × 1.0 × 1.0 × 0.7
     expect(b.map((r) => r.id)).not.toContain(temporal.tp);
-    expect((await arm(neighbour)).sort((x, y) => y.temporalScore - x.temporalScore)[0]!.id).toBe(temporal.tp);
+    expect(spread(await arm(neighbour))[0]!.id).toBe(temporal.tp);
     const r = await arm(resident);
     expect(r.map((x) => x.id).sort()).toEqual([temporal.e1, temporal.tv].sort());
     expect(r.find((x) => x.id === temporal.tv)!.temporalScore).toBeCloseTo(0.35, 10); // 0.5 × 0.7

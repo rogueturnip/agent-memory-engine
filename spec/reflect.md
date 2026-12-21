@@ -19,7 +19,10 @@ mental-model refresh), `apply_all_directives`, and the bank's `llm_output_langua
 
 **Result:** `text` (markdown), `document` (structured sections when in document mode),
 `based_on` (§10), `structured_output` and `structured_output_error`, `directives_applied`,
-token `usage`, `tool_trace` (raw outputs, never aliased), `llm_trace`, and `iterations`.
+token `usage`, `tool_trace` (raw outputs, never aliased), `llm_trace`, `iterations`, and
+`abstained`: true when the model's final word was that memory does not hold the answer (`done`'s
+`answer_found` false, or `answer_ready`'s when synthesis wrote the text). The text is then a
+"not recorded" reply, which a host can show differently or decline to cache.
 
 **A run that produces no answer is an error, never a placeholder string.** A placeholder reads
 as a real answer downstream and has overwritten good mental-model pages.

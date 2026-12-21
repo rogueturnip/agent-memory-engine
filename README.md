@@ -246,7 +246,7 @@ const embedding = openai.embedding("text-embedding-3-small"); // 1536 dimensions
 export const memory = createMemoryEngine({
   pool, // anything with pg.Pool's connect(), e.g. @neondatabase/serverless's Pool
   models: {
-    extractor: "anthropic/claude-haiku-4-5", // any Mastra model id or model config
+    extractor: "anthropic/claude-haiku-5-5", // any Mastra model id or model config
     // optional, each defaults to extractor: consolidator, deduper, reflector, pageEditor
   },
   embed: async (texts) => (await embedMany({ model: embedding, values: texts })).embeddings,
@@ -267,6 +267,66 @@ await memory.banks.ensure({ tenantId: `org:${orgId}`, bankId: "main" }, { name: 
 Tenant and bank ids are 1 to 200 letters, digits and `: . _ -`, starting with a letter or digit.
 A prefix such as `org:` or `user:` keeps different kinds of tenant apart. Audience names are
 lowercase letters, digits, `_` and `-`, up to 64.
+
+### Choosing a model provider
+
+The engine doesn't pick a provider and holds no keys. `models` takes any Mastra model config:
+either a router id string, or **any AI SDK language model object**, built with whatever client
+and credentials your service already uses. `embed` is your own function, and `reranker` is an
+interface you implement. So the same engine runs on Amazon Bedrock, OpenRouter, the Vercel AI
+Gateway, or OpenAI and Anthropic directly. It can mix them too: a cheap extractor from one
+provider, a stronger reflector from another.
+
+```ts
+import { createGateway, embedMany, rerank } from "ai";
+import { createAnthropic } from "@ai-sdk/anthropic";
+import { createOpenAI } from "@ai-sdk/openai";
+import { createAmazonBedrock } from "@ai-sdk/amazon-bedrock";
+import { fromNodeProviderChain } from "@aws-sdk/credential-providers";
+import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+
+// Anthropic directly
+const anthropic = createAnthropic({ apiKey: secrets.anthropic });
+models: { extractor: anthropic("claude-haiku-5-5"), reflector: anthropic("claude-sonnet-5-5") }
+
+// OpenAI directly, embeddings included
+const openai = createOpenAI({ apiKey: secrets.openai });
+models: { extractor: openai("gpt-6-luna") }
+embed: async (texts) => (await embedMany({ model: openai.embedding("text-embedding-3-small"), values: texts })).embeddings
+
+// Amazon Bedrock, through the AWS credential chain (IAM role, SSO, …)
+const bedrock = createAmazonBedrock({ region: "us-east-1", credentialProvider: fromNodeProviderChain() });
+models: { extractor: bedrock("us.anthropic.claude-haiku-5-5-v1:0") }
+embed: async (texts) => (await embedMany({ model: bedrock.embedding("amazon.titan-embed-text-v2:0"), values: texts })).embeddings
+
+// OpenRouter
+const openrouter = createOpenRouter({ apiKey: secrets.openrouter });
+models: { extractor: openrouter("anthropic/claude-haiku-5.5") }
+
+// Vercel AI Gateway: models, embeddings and a reranker
+const gateway = createGateway({ apiKey: secrets.gateway });
+models: { extractor: gateway("anthropic/claude-haiku-5.5") }
+embed: async (texts) => (await embedMany({ model: gateway.embeddingModel("openai/text-embedding-3-small"), values: texts })).embeddings
+reranker: {
+  kind: "scoring",
+  async rerank(query, documents) {
+    const { ranking } = await rerank({ model: gateway.rerankingModel("cohere/rerank-v5-pro"), query, documents });
+    const scores = new Array<number>(documents.length).fill(0);
+    for (const r of ranking) scores[r.originalIndex] = r.score;
+    return scores;
+  },
+}
+```
+
+- **A router id string** such as `"anthropic/claude-haiku-5-5"` makes Mastra resolve the
+  provider and read that provider's key from your process environment. Pass a model object
+  instead when keys come from a secret manager, or when you need several accounts.
+- **The embedding model fixes the schema.** `dimensions` must match its vector size: 1536 for
+  `text-embedding-3-small`, 1024 for Titan v2. Changing models later means re-embedding.
+- **The reflector calls tools,** so give it a model that supports tool calling.
+- **Checked on every release:** `bun run check:consumer` installs the packed package into an
+  empty project and type-checks an engine on each provider above, then round-trips a tenant's
+  memory. Set `SMOKE_GATEWAY_KEY` to run that round trip on real models too.
 
 ## Background work
 
@@ -337,7 +397,7 @@ export function assistantFor(session: { orgId: string; userId: string; isAdmin: 
     id: "assistant",
     name: "assistant",
     instructions: "You are a helpful assistant.",
-    model: "anthropic/claude-sonnet-4-5",
+    model: "anthropic/claude-sonnet-5-5",
     inputProcessors: [memoryInputProcessor(binding, { maxTokens: 1200 })],
     outputProcessors: [
       memoryOutputProcessor(binding, {
@@ -568,10 +628,17 @@ codes to your own responses; never match on the message text.
 bun install
 bun run check   # types, lint, every test, build, and a check of the built package
 # the same tests on a real Postgres server (any version 15+ with pgvector):
-MEMORY_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres bun run test
+# (the password comes from PGPASSWORD or ~/.pgpass, never the URL)
+MEMORY_TEST_DATABASE_URL=postgres://postgres@localhost:5432/postgres bun run test
 bun run eval:scenarios                                   # every scenario with real models; needs AI_GATEWAY_API_KEY; cents
 bun run eval:longmemeval -- --variant oracle --sample 20   # the LongMemEval benchmark; needs AI_GATEWAY_API_KEY
 ```
+
+The evals call real models, so they read `AI_GATEWAY_API_KEY` from your shell, or from the
+repository secret in Actions. They refuse to run without it. Nothing in the package holds or
+reads a key: a host passes its models, judges included, through `createMemoryEngine`, and the
+package check fails the build if anything that ships reads `process.env` or contains something
+that looks like a credential.
 
 `spec/` describes the behaviour, and `skills/` holds the model procedures: after editing one, bump
 its `metadata.version` and run `bun run skills:build`. Migrations are append-only: add the next entry

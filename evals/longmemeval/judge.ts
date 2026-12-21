@@ -19,15 +19,23 @@ export type QuestionType =
   | "temporal-reasoning"
   | "knowledge-update";
 
+/** The judge LongMemEval's paper used: named in reports, so a score's comparability is stated, never run. */
 export const JUDGE_REFERENCE = { model: "gpt-4o-2024-08-06", temperature: 0, maxTokens: 10 } as const;
 
 /**
- * What we actually send. The reference's 10-token cap is below what the
- * current OpenAI API accepts (minimum 16 — the gateway rejects 10). The cap
- * only bounds a "yes"/"no" reply and the label only looks for "yes", so 16
- * cannot change a verdict; the report still states the difference.
+ * The judge every eval runs (a gateway model id). GPT-4o is old and on its way
+ * out, so a current model grades with LongMemEval's own prompts. Chosen on
+ * 2026-12-21 against answers with known verdicts: gpt-6.2-sol was right 10/10
+ * at about 1 s and $0.0004 a verdict; gpt-6-luna, cheaper, was right 9/10 and
+ * slower, and a wrong verdict costs more than the difference.
  */
-export const JUDGE_SETTINGS = { temperature: 0, maxTokens: 16 } as const;
+export const JUDGE_MODEL = "openai/gpt-6.2-sol";
+
+/**
+ * What we send. A reasoning model spends output tokens thinking before its
+ * "yes"/"no", so the cap leaves room for that; the label only looks for "yes".
+ */
+export const JUDGE_SETTINGS = { temperature: 0, maxTokens: 1024 } as const;
 
 export function judgePrompt(task: QuestionType, question: string, answer: string, response: string, abstention: boolean): string {
   if (abstention) {
@@ -50,4 +58,32 @@ export function judgePrompt(task: QuestionType, question: string, answer: string
 /** The reference's rule, exactly: correct when the judge's reply contains "yes". */
 export function judgeLabel(reply: string): boolean {
   return reply.trim().toLowerCase().includes("yes");
+}
+
+/** What the judge is called with: one LongMemEval prompt in, the model's raw reply out. */
+export type JudgeCall = (prompt: string) => Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }>;
+
+/** How many verdicts a vote takes. */
+export const JUDGE_VOTES = 3;
+
+/**
+ * The majority of three verdicts on one answer. One call is not steady even at
+ * temperature 0: gpt-6.2-sol split "no / no / yes" on the same answer to
+ * gpt4_7fce9456, so a single verdict made run-to-run noise look like a
+ * change. It stops once two agree, so an answer the judge is sure of costs two
+ * calls, not three. Departs from the reference's single call, and reports say so.
+ */
+export async function judgeByVote(judge: JudgeCall, prompt: string): Promise<{ correct: boolean; replies: string[]; usage: { inputTokens: number; outputTokens: number } }> {
+  const replies: string[] = [];
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const need = Math.floor(JUDGE_VOTES / 2) + 1;
+  let yes = 0;
+  while (yes < need && replies.length - yes < need) {
+    const r = await judge(prompt);
+    replies.push(r.text);
+    usage.inputTokens += r.usage.inputTokens;
+    usage.outputTokens += r.usage.outputTokens;
+    if (judgeLabel(r.text)) yes++;
+  }
+  return { correct: yes >= need, replies, usage };
 }
