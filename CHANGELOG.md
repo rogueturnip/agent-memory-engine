@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Changed default:** recall drops raw facts an observation in the result already covers
+  (`recallPreferObservations` now `true`). Set it to `false` on a bank, or pass `preferObservations: false`, to keep them.
 - Recall results give each observation a `proofCount`: how many memories back it.
 - Reflect results say `abstained` when the answer is that memory does not hold it.
 - Temporal recall scores a fact by its distance to the asked period, not to its midpoint: anything inside it,

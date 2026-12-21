@@ -537,7 +537,7 @@ or background requests are never scoped.
 | `enable_graph_retrieval` | Removes the graph arm. |
 | `enable_temporal_retrieval` | Removes the temporal arm and the date analysis. |
 | `enable_reranking` | When false, downgrades `cross_encoder` to `rrf`. Never changes `interleave`. |
-| `recall_prefer_observations` | Default for §11. |
+| `recall_prefer_observations` | Default for §11: **on**. A raw fact an observation already covers only spends budget; on LongMemEval it crowded the person's own events out of it. |
 | `recall_budget_function` and the fixed, adaptive, min and max numbers | §3. |
 
 Every other constant in this spec is deployment-level, not per bank.

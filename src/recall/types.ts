@@ -180,7 +180,7 @@ export const DEFAULT_RECALL_SETTINGS: RecallSettings = {
   enableGraphRetrieval: true,
   enableTemporalRetrieval: true,
   enableReranking: true,
-  recallPreferObservations: false,
+  recallPreferObservations: true,
   recallBudgetFunction: "fixed",
   budgetFixed: { low: 100, mid: 300, high: 1000 },
   budgetAdaptiveRatio: { low: 0.025, mid: 0.075, high: 0.25 },

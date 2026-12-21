@@ -283,7 +283,8 @@ describe("each arm finds what it should", () => {
   });
 
   it("an observation says how many memories back it; a plain fact carries no count", async () => {
-    const r = await recall(deps(), A("obs"), resident, { query: "mower maintenance", types: ["observation", "world"] });
+    // The covered fact is kept, to compare it with its observation.
+    const r = await recall(deps(), A("obs"), resident, { query: "mower maintenance", types: ["observation", "world"], preferObservations: false });
     const byId = new Map(r.results.map((x) => [x.id, x]));
     expect(byId.get(obs.o1!)!.proofCount).toBe(3);
     expect(byId.get(obs.o2!)!.proofCount).toBe(1);
@@ -361,6 +362,16 @@ describe("prefer observations, budgets and includes", () => {
     expect(ids(on)).not.toContain(obs.w1);
   });
 
+  it("drops the facts an observation covers by default; a bank or a request can keep them", async () => {
+    // Long raw facts crowded the member's own events out of the token budget
+    // (LongMemEval 2ce6a0f2); the observation already says what they say.
+    const byDefault = await recall(deps(), A("obs"), resident, { query: "mower maintenance" });
+    expect(ids(byDefault)).toContain(obs.o1);
+    expect(ids(byDefault)).not.toContain(obs.w1);
+    const bankOff = await recall(deps({ recallPreferObservations: false }), A("obs"), resident, { query: "mower maintenance" });
+    expect(ids(bankOff)).toContain(obs.w1);
+  });
+
   it("source facts, entities and chunks", async () => {
     const r = await recall(deps(), A("obs"), resident, {
       query: "mower maintenance",
@@ -379,7 +390,8 @@ describe("prefer observations, budgets and includes", () => {
 
   it("chunks are dropped when a tag filter hides their document", async () => {
     const ask = (f: Partial<RecallRequest>) =>
-      recall(deps(), A("obs"), resident, { query: "mower maintenance", include: { chunks: {}, entities: null }, ...f });
+      // Covered facts kept: the chunk test needs the raw fact w1 alongside its observation.
+      recall(deps(), A("obs"), resident, { query: "mower maintenance", preferObservations: false, include: { chunks: {}, entities: null }, ...f });
     // No filter: the chunk comes back.
     const none = await ask({});
     expect(Object.keys(none.chunks ?? {})).toEqual(["c1"]);

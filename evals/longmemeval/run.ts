@@ -38,7 +38,7 @@ export interface EvalDeps {
     chunkTokens?: number;
     /** `time`: memories oldest first instead of by relevance. */
     order?: "relevance" | "time";
-    /** Drop raw facts an observation in the result already covers (recall §11). */
+    /** Drop raw facts an observation in the result already covers (recall §11). Unset: the bank default, on. */
     preferObservations?: boolean;
   };
   /**
@@ -158,7 +158,7 @@ export async function askAndJudge(
     budget: r.budget ?? "mid",
     maxTokens: r.maxTokens ?? 4096,
     include: { entities: null, ...(r.chunks ? { chunks: { maxTokens: r.chunkTokens ?? 4096 } } : {}) },
-    ...(r.preferObservations ? { preferObservations: true } : {}),
+    ...(r.preferObservations !== undefined ? { preferObservations: r.preferObservations } : {}),
   });
   const recallMs = now() - t0;
 
@@ -181,7 +181,8 @@ export async function askAndJudge(
       });
 
   // The leakage probe: the same question from someone else's tenant.
-  const probe = await deps.engine.recall(probeScope, VIEWER, { query: q.question, include: { entities: null } }).catch(() => ({ results: [] }));
+  // Every row it can reach, covered facts included: a leak is counted per row.
+  const probe = await deps.engine.recall(probeScope, VIEWER, { query: q.question, preferObservations: false, include: { entities: null } }).catch(() => ({ results: [] }));
   const leaked = probe.results.filter((f) => ingested.factIds.has(f.id)).length;
 
   const evidence = new Set(q.answer_session_ids);

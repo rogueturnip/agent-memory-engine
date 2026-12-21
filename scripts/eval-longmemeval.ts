@@ -6,6 +6,7 @@
  *   … --no-consolidate            score raw facts only (no observations), to measure what consolidation adds
  *   … --answer reflect            answer with engine.reflect (the tool-using agent) instead of one recall + an answerer
  *   … --held-out-from 1           a fresh sample disjoint from seed 1's, to check changes tuned on that set
+ *   … --keep-covered-facts        keep raw facts an observation already covers (the engine drops them by default)
  *
  * Costs real money (every question's history is extracted by a model), so it
  * is never part of CI. Start with a small `--sample` to price a full run.
@@ -71,8 +72,8 @@ async function main() {
       chunks: { type: "boolean" },
       /** `time`: hand the answerer its memories oldest first instead of by relevance. */
       order: { type: "string", default: "relevance" },
-      /** Recall drops raw facts an observation in the result already covers (§11). */
-      "prefer-observations": { type: "boolean" },
+      /** Keep raw facts an observation already covers. The engine drops them by default (§11). */
+      "keep-covered-facts": { type: "boolean" },
       /** Let the answerer reason before it writes (Anthropic thinking / OpenAI reasoning effort). */
       think: { type: "boolean" },
       /** `basic`: the two-line instruction. `skill`: the memory-answering skill. */
@@ -204,7 +205,7 @@ async function main() {
         const out = await judge.generate(prompt, { modelSettings: { temperature: JUDGE_SETTINGS.temperature, maxOutputTokens: JUDGE_SETTINGS.maxTokens } });
         return { text: out.text, usage: usageOf(out.usage) };
       },
-      recall: { maxTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, order: values.order === "time" ? "time" : "relevance", preferObservations: values["prefer-observations"] === true },
+      recall: { maxTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, order: values.order === "time" ? "time" : "relevance", preferObservations: values["keep-covered-facts"] ? false : undefined },
       ingestConcurrency: Number(values.concurrency),
       sessionConcurrency: Number(values["session-concurrency"]),
       cache: {
