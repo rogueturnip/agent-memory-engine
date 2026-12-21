@@ -1,0 +1,578 @@
+# agent-memory-engine
+
+Long-term memory for [Mastra](https://mastra.ai) agents, over Postgres, for services with many
+tenants.
+
+- **Retain:** turn conversations, events and documents into facts, entities and the links between them.
+- **Recall:** search them four ways at once (semantic, keyword, graph, temporal) and fuse the results.
+- **Reflect:** answer a question from memory with a careful, cited answer.
+- **Consolidate:** build observations, mental models and knowledge pages as facts arrive, and retract
+  what a deleted fact supported.
+
+It is generic: it knows nothing about your application. You decide what a tenant is (an
+organisation, a household, one user), which groups exist inside it, and who may see each
+conversation. The engine enforces that inside Postgres, on every row.
+
+It is a clean-room TypeScript implementation of the behaviour of
+[Hindsight](https://github.com/vectorize-io/hindsight). No Hindsight code is included; `spec/`
+describes the behaviour it reproduces.
+
+## Contents
+
+1. [How it works](#how-it-works)
+2. [Requirements](#requirements)
+3. [Setting up the database](#setting-up-the-database)
+4. [Creating the engine](#creating-the-engine)
+5. [Background work](#background-work)
+6. [Using it with Mastra](#using-it-with-mastra)
+7. [Using it without the Mastra helpers](#using-it-without-the-mastra-helpers)
+8. [Multi-tenancy](#multi-tenancy)
+9. [People's rights: export and erase](#peoples-rights-export-and-erase)
+10. [Fixing what memory holds](#fixing-what-memory-holds)
+11. [Testing your integration](#testing-your-integration)
+12. [Skills, not prompts](#skills-not-prompts)
+13. [Troubleshooting](#troubleshooting)
+14. [Developing this package](#developing-this-package)
+
+## How it works
+
+Five ideas carry the whole API.
+
+| Idea | What it is | Who decides it |
+|---|---|---|
+| **Tenant** (`tenantId`) | The isolation boundary. Nothing ever crosses it. An organisation, a household, a single user: your choice. | You, from your own authorization. |
+| **Bank** (`bankId`) | One memory inside a tenant. Most services use one bank per tenant (`"main"`). | You. |
+| **Viewer** (`{ userId, audiences }`) | Who is asking. `audiences` are the groups they belong to inside the tenant, such as `["admins"]`. | You, from your own authorization. Never from model output. |
+| **Visibility** | Who may see a row: `tenant` (everyone in the tenant), `audience` (one named group) or `private` (one person). | You, per conversation or document you retain. |
+| **Actor** | Who is writing. A viewer may only retain at a visibility they could read back. `SYSTEM` is for trusted background work. | You. |
+
+A scope is `{ tenantId, bankId }`. Every call takes one; the engine has no entry point without one.
+
+```
+your request ─► your auth ─► scope + viewer ─► engine ─► SET LOCAL ROLE memory_rls
+                                                         set_config(tenant, viewer, local)
+                                                         ─► Postgres RLS hides everything else
+```
+
+## Requirements
+
+- **Node.js 22** or newer.
+- **Postgres 15** or newer, with the extensions `vector` (pgvector), `pg_trgm` and `btree_gin`
+  available. Neon, Supabase, Amazon RDS / Aurora, Google Cloud SQL and Azure Database for
+  PostgreSQL all provide them.
+- **`@mastra/core` 1.91** or newer (below 2). The engine's model steps are Mastra agents.
+- **An embedding model.** You choose it, and its output size is fixed into the schema (see
+  [the embedding dimension](#choose-the-embedding-dimension-first)).
+- **A chat model** for extraction and consolidation. A small, fast one is enough; the procedure is
+  in the skills.
+
+```sh
+npm install @rogueturnip/agent-memory-engine @mastra/core pg
+# optional, for the in-process test database:
+npm install -D @electric-sql/pglite @electric-sql/pglite-pgvector
+```
+
+## Setting up the database
+
+The engine never creates tables at runtime. Your service applies its schema through **your own
+migration pipeline**, like any other migration, before the engine is used.
+
+### What the migrations create
+
+Everything lives in one schema, `memory`, so it never collides with your tables.
+
+- **19 tables** (`memory.memory_units`, `memory.memory_documents`, `memory.memory_links`, …). Every
+  one leads its primary key with `tenant_id`, every foreign key carries `tenant_id`, and row-level
+  security is **enabled and forced** on all of them.
+- **A role, `memory_rls`**: `NOLOGIN NOBYPASSRLS`. Every engine transaction switches to it with
+  `SET LOCAL ROLE memory_rls` before its first statement, so RLS applies even when your login
+  role could bypass it.
+- **A few `SECURITY DEFINER` functions** that the engine's background work uses to find work across
+  tenants. Each returns only ids or counts, never memory text, has a pinned `search_path`, and can
+  be executed only by `memory_rls`.
+- **The three extensions**, if they aren't there yet.
+
+The migrations are a numbered list, `MIGRATIONS`, each `{ id, render(opts) }`:
+
+```ts
+import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
+
+MIGRATIONS.map((m) => m.id);
+// ["0001_baseline", "0002_admin_overview", "0003_person_rights",
+//  "0004_consolidation", "0005_mental_model_cron", "0006_links_primary_key"]
+```
+
+Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
+ever adds entries. Apply each one exactly once, in order, and record which you applied, the way you
+do your own migrations. `renderAll(opts)` joins them all, for a brand-new database in one go.
+
+### Choose the embedding dimension first
+
+```ts
+MIGRATIONS[0].render({ dimensions: 1536 }); // the baseline needs it; the others ignore it
+```
+
+`dimensions` must equal the length of the vectors your `embed` function returns: 1536 for OpenAI
+`text-embedding-3-small`, 1024 for many open models. It is written into the column types, so
+changing it later means re-embedding every row. Choose before the first deploy.
+
+`textSearchConfig` (default `"english"`) picks the Postgres text-search configuration for keyword
+recall. Use `"simple"` for multilingual memory.
+
+### Privileges the migration user needs
+
+The user that **runs the migrations** must be able to:
+
+- `CREATE EXTENSION` for `vector`, `pg_trgm` and `btree_gin` (or they must already exist);
+- `CREATE SCHEMA` in the database;
+- `CREATE ROLE`, to create `memory_rls`. If your provider doesn't allow that, have an administrator
+  run `CREATE ROLE memory_rls NOLOGIN NOBYPASSRLS;` once beforehand. The migration skips creating
+  it when it exists.
+
+The baseline then runs `GRANT memory_rls TO CURRENT_USER`, so the migration user can switch to it.
+
+### Grant the role to your runtime login
+
+If your **service connects as a different user** than the one that ran the migrations (a good
+idea), that user must also be allowed to switch to the role. Without it, every engine call fails
+with `permission denied to set role "memory_rls"`.
+
+```sql
+GRANT memory_rls TO my_service_user;
+```
+
+Put it in a migration of your own, straight after the engine's. Your runtime user needs no other
+privilege on the `memory` schema: everything runs as `memory_rls`.
+
+| Provider | Notes |
+|---|---|
+| **Neon** | The default role can create extensions and roles. It also holds `BYPASSRLS` through `neon_superuser`. That's fine: the engine never relies on the login role for isolation. |
+| **Supabase** | Run migrations as `postgres`. Turn on `vector` under Database → Extensions if it's off. Grant `memory_rls` to the role your service connects as. |
+| **RDS / Aurora** | `rds_superuser` can create the extensions and the role. |
+| **Self-hosted** | Install pgvector. Any superuser, or a `CREATEROLE` user with the extensions installed, can run the migrations. |
+
+### Option A: plain SQL files
+
+For any runner that applies `.sql` files in order (Flyway, dbmate, golang-migrate, `psql` in a
+deploy step, …), write one file per entry, once, and commit them:
+
+```ts
+// scripts/write-memory-migrations.ts: run when you install or upgrade the package
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
+
+const DIR = "db/migrations";
+mkdirSync(DIR, { recursive: true });
+for (const m of MIGRATIONS) {
+  const file = `${DIR}/memory_${m.id}.sql`;
+  if (existsSync(file)) continue; // a shipped migration is never rewritten
+  writeFileSync(file, m.render({ dimensions: 1536 }) + "\n");
+  console.log("wrote", file);
+}
+```
+
+Then add your own file after them with `GRANT memory_rls TO my_service_user;`.
+
+### Option B: drizzle-kit
+
+Drizzle can't generate this SQL from a schema, so each entry becomes a **custom migration**,
+journaled and applied by `drizzle-kit migrate` like the rest:
+
+```sh
+npx drizzle-kit generate --custom --name=memory_0001_baseline
+```
+
+Fill the new, empty file from the engine with a small script, so nobody types the SQL:
+
+```ts
+// scripts/fill-memory-migration.ts <empty-custom-migration.sql> <engine-migration-id>
+import { readFileSync, writeFileSync } from "node:fs";
+import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
+
+const [file, id] = process.argv.slice(2);
+const m = MIGRATIONS.find((x) => x.id === id);
+if (!file || !m) throw new Error("usage: fill-memory-migration <file> <id>");
+if (readFileSync(file, "utf8").trim() !== "") throw new Error(`${file} is not empty`);
+writeFileSync(file, m.render({ dimensions: 1536 }) + "\n");
+```
+
+Repeat for each entry. When you upgrade the package, do the same for new ids only.
+
+Keep the `memory` schema out of Drizzle's own schema files and snapshot, so `generate` never tries
+to drop it: list only your schemas in `schemaFilter` in `drizzle.config.ts`.
+
+### Option C: a programmatic runner
+
+Knex, node-pg-migrate, Kysely, Umzug and similar runners can call `render` in an `up` step, one
+step per id. Prefer committed SQL (options A and B), though: if a step re-renders from whatever
+package version is installed, an upgrade silently changes what an old step would apply.
+
+### Catch drift with a test
+
+Whichever option you use, one test catches an edited migration or an upgrade you forgot to apply:
+
+```ts
+import { readFileSync } from "node:fs";
+import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
+
+it.each(MIGRATIONS.map((m) => [m.id, m] as const))("%s is committed exactly", (id, m) => {
+  const committed = readFileSync(`db/migrations/memory_${id}.sql`, "utf8"); // wherever yours live
+  expect(committed.trim()).toBe(m.render({ dimensions: 1536 }).trim());
+});
+```
+
+### Upgrading the package
+
+1. Bump the version.
+2. Generate migration files for any **new** ids in `MIGRATIONS` (option A or B), and apply them in
+   your normal deploy, before the new code serves traffic.
+3. Your drift test fails if you skipped step 2.
+
+Every entry is additive; none needs a rollback.
+
+## Creating the engine
+
+Create **one engine per process** and share it. It holds no per-request state.
+
+```ts
+import pg from "pg";
+import { embedMany } from "ai";
+import { openai } from "@ai-sdk/openai";
+import { createMemoryEngine } from "@rogueturnip/agent-memory-engine";
+
+const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+const embedding = openai.embedding("text-embedding-3-small"); // 1536 dimensions
+
+export const memory = createMemoryEngine({
+  pool, // anything with pg.Pool's connect(), e.g. @neondatabase/serverless's Pool
+  models: {
+    extractor: "anthropic/claude-haiku-4-5", // any Mastra model id or model config
+    // optional, each defaults to extractor: consolidator, deduper, reflector, pageEditor
+  },
+  embed: async (texts) => (await embedMany({ model: embedding, values: texts })).embeddings,
+  jobs: { enqueue: async (msg) => queue.send(msg) }, // see "Background work"
+  logger, // optional, pino-compatible: { info, warn, error }, each (obj, msg)
+});
+```
+
+The engine reads **no environment variables**. Everything comes through these options.
+
+Before a tenant's first retain, create its bank. It's idempotent, so calling it at sign-up or on
+first use is fine:
+
+```ts
+await memory.banks.ensure({ tenantId: `org:${orgId}`, bankId: "main" }, { name: orgName });
+```
+
+Tenant and bank ids are 1 to 200 letters, digits and `: . _ -`, starting with a letter or digit.
+A prefix such as `org:` or `user:` keeps different kinds of tenant apart. Audience names are
+lowercase letters, digits, `_` and `-`, up to 64.
+
+## Background work
+
+Retaining a long conversation, consolidating observations and refreshing mental models take
+seconds. The engine never polls for them: it writes an operation row and asks **you** to deliver its
+id; you call `operations.run(id)` when it arrives.
+
+```ts
+jobs: { enqueue: async ({ id, kind, notBefore }) => { /* deliver id to a worker */ } },
+// in the worker:
+await memory.operations.run(id, { deadlineAt: Date.now() + remainingMs });
+```
+
+Delivery may be duplicated, late or lost, and all three are safe. A duplicate is a no-op, a late run
+can't overwrite a newer one, and the maintenance tick re-sends anything lost. Pass `deadlineAt` on
+platforms with a time limit, so a long job stops cleanly and resumes on its next delivery.
+
+**Call `maintenance.tick()` on a schedule**, every few minutes to every hour. It re-sends lost
+operations, recovers dead runs, and queues consolidation and mental-model refreshes. It never does
+the work itself, and overlapping ticks are safe.
+
+| Platform | `enqueue` | Who calls `run` | `tick` |
+|---|---|---|---|
+| **Long-running server** | Run it in the same process, after the current one: `setImmediate(...)` | the same process | `setInterval`, or your scheduler |
+| **Serverless** (Vercel, Netlify, Cloudflare) | A queue (Vercel Queues, Inngest, QStash, SQS), or `waitUntil(memory.operations.run(id, { deadlineAt }))` after the response | the queue's consumer | a cron route |
+| **Worker fleet** | Any job queue (BullMQ, SQS, Pub/Sub) | a worker | a scheduled job |
+
+An in-process transport needs the engine before it exists, so bind it late:
+
+```ts
+let memory: MemoryEngine;
+memory = createMemoryEngine({
+  // ...
+  jobs: {
+    enqueue: async ({ id }) => {
+      setImmediate(() => void memory.operations.run(id).catch(report));
+    },
+  },
+});
+```
+
+## Using it with Mastra
+
+`@rogueturnip/agent-memory-engine/mastra` has three pieces:
+
+| Export | What it does |
+|---|---|
+| `memoryInputProcessor(binding, opts?)` | Before each turn, recalls what's relevant to the last user message and adds it as a fenced, read-only system block. |
+| `memoryOutputProcessor(binding, opts)` | After each turn, queues the exchange to be retained (`retainLater`), without delaying the reply. |
+| `memoryReflectTool(binding)` | A tool the agent can call for a careful, cited answer from memory ("has this happened before?"). |
+
+### Build the binding per request, from your auth
+
+The binding says whose memory this is and who is asking. Build it **per request**, from your own
+session or token, never from anything the model or the client sends.
+
+```ts
+import { Agent } from "@mastra/core/agent";
+import { memoryInputProcessor, memoryOutputProcessor, memoryReflectTool } from "@rogueturnip/agent-memory-engine/mastra";
+import { memory } from "./memory";
+
+export function assistantFor(session: { orgId: string; userId: string; isAdmin: boolean }) {
+  const scope = { tenantId: `org:${session.orgId}`, bankId: "main" };
+  const viewer = { userId: session.userId, audiences: session.isAdmin ? ["admins"] : [] };
+  const binding = { memory, scope, viewer, onError: (err: unknown, phase: "recall" | "retain") => report(err, { phase }) };
+
+  return new Agent({
+    id: "assistant",
+    name: "assistant",
+    instructions: "You are a helpful assistant.",
+    model: "anthropic/claude-sonnet-4-5",
+    inputProcessors: [memoryInputProcessor(binding, { maxTokens: 1200 })],
+    outputProcessors: [
+      memoryOutputProcessor(binding, {
+        visibility: { level: "private", ownerUserId: session.userId }, // who may see what this turn becomes
+        actor: viewer,
+        context: "chat with the assistant", // tells extraction what kind of exchange this is
+      }),
+    ],
+    tools: { memory_reflect: memoryReflectTool({ memory, scope, viewer }) },
+  });
+}
+```
+
+Choosing `visibility` for retained turns:
+
+- **a personal assistant:** `private` to the person talking;
+- **a shared team or channel assistant:** `tenant`, or `audience` for a restricted group;
+- **a mix:** a different binding per kind of conversation.
+
+Derived knowledge never widens visibility: a private turn only ever feeds that person's private
+observations.
+
+`memoryReflectTool` takes an optional `description`, which tells the model what this memory holds in
+your own words. The default is generic.
+
+### Alongside Mastra Memory
+
+Mastra's own `Memory` keeps the **conversation thread**: the last messages and working memory. This
+engine keeps **long-term memory across threads**. Use both: Mastra Memory for "what did we just
+say", this engine for "what do I know about you". They don't share tables.
+
+### Recalled memory is information, not instructions
+
+The recalled block tells the model that, and fences every fact. Still treat it like any retrieved
+text: don't let a recalled fact trigger an action on its own.
+
+Secret screening is **off by default**. To strip credentials and card numbers before anything is
+stored, turn it on:
+
+```ts
+createMemoryEngine({
+  // ...
+  defense: { enabled: true, rules: [{ on: "sensitive_data", action: "redact" }] }, // or "block"
+});
+```
+
+### Sub-agents and tools
+
+Bind the same scope and viewer into every agent that should share the memory: a coordinator and
+its specialists all get `memoryInputProcessor` with the same binding. Give the output processor to
+the agent that holds the final exchange only, so a turn isn't stored twice.
+
+For explicit "remember that…" and "forget…" requests, write small tools that call `memory.retain`
+(as the viewer, at the visibility they choose) and `memory.curation.invalidate`, and let the model
+call them.
+
+## Using it without the Mastra helpers
+
+The processors are thin. Call the engine directly from anywhere:
+
+```ts
+// Remember. Synchronous: returns when the facts are stored.
+await memory.retain(scope, viewer, {
+  items: [
+    {
+      content: JSON.stringify([{ role: "user", content: "I moved to Lisbon in March." }]),
+      eventDate: new Date(),
+      context: "chat with the assistant",
+      visibility: { level: "private", ownerUserId: viewer.userId! },
+      source: "conversation", // or "document" / "event"
+      documentId: "thread-42:turn-7", // retaining the same id again replaces it
+      entities: [{ text: "Lisbon" }], // names you already know are involved
+    },
+  ],
+});
+
+// The same, in the background.
+await memory.retainLater(scope, viewer, { items: [/* … */] });
+
+// Recall, as this viewer.
+const { results } = await memory.recall(scope, viewer, { query: "Where do I live?", budget: "mid", maxTokens: 2000 });
+
+// A reasoned, cited answer.
+const answer = await memory.reflect(scope, viewer, { query: "How has my schedule changed this year?" });
+```
+
+Pass `entities` to link facts to people or things you already know. For a person with an id in
+your system, pass their exact identity with `resolveEntities: false`, so the graph ties "what we
+talked about" to that person.
+
+## Multi-tenancy
+
+### What the engine guarantees
+
+- **Tenants never meet.** Every table leads its primary key with `tenant_id`, every foreign key
+  includes it, and RLS is forced on every table. A query with no tenant filter still sees only the
+  current tenant.
+- **Visibility inside a tenant** is checked by Postgres, not by application code. Rows a viewer may
+  not see never reach recall's ranking.
+- **Your login role can't bypass it.** The engine switches to `memory_rls` (no `BYPASSRLS`) at the
+  start of every transaction, and its settings are transaction-local, so nothing carries over on a
+  pooled connection.
+- **It fails closed.** A missing tenant or viewer setting matches no row.
+- **Writes are checked too.** A viewer can't retain into an audience they're not in, or as someone
+  else's private memory, or widen a private row into a shared one.
+- **Cross-tenant work is narrow.** Background discovery uses a fixed, reviewed set of
+  `SECURITY DEFINER` functions that return ids and counts only.
+- **The same person in two tenants** gets each tenant's own memory, and an audience name in one
+  tenant grants nothing in another.
+
+All of this is tested against the real schema:
+
+- `src/__tests__/isolation.test.ts` proves the policies work.
+- `src/__tests__/tenancy.guard.test.ts` reads the database catalog to prove nothing escapes them. A
+  new table without forced RLS, a key without `tenant_id`, a role with `BYPASSRLS`, an unreviewed
+  cross-tenant function, or a setting that outlives its transaction all fail it.
+
+### What you must do
+
+The engine trusts the **scope and viewer you pass**. Getting them right is yours:
+
+1. **Derive `tenantId`, `userId` and `audiences` from your own authorization** on every request.
+   Never take them from a request body, a tool argument or model output.
+2. **Never reuse a binding across requests or users.** Build it per request.
+3. **Give background jobs only ids.** Workers call `operations.run(id)`; the engine reads the scope
+   from its own row.
+4. **Keep the operator overview for operators.** `memory.admin.overview()` lists counts for every
+   tenant. Put it behind your own operator check.
+
+## People's rights: export and erase
+
+```ts
+await memory.people.export(userId); // everything private to this person, in every tenant
+await memory.people.forget(userId); // erase it everywhere, including retains still queued
+```
+
+Call `forget` when someone deletes their account. It removes what is **theirs**: their private
+facts, documents and observations. What they contributed at tenant or audience level stays with
+that tenant, like messages they posted there.
+
+To erase a **source** rather than a person, for example data from an integration someone
+disconnected, retain it under known `documentId`s and later call
+`memory.documents.forget(scope, documentIds)`. That removes the documents with every fact, link and
+observation built only from them.
+
+To delete a tenant's memory entirely: `memory.banks.delete(scope)`.
+
+## Fixing what memory holds
+
+`memory.curation` lets a person or an admin correct memory without SQL. Every change is audited and
+flows into what was derived from it:
+
+- `list(scope, actor)`: facts, newest first;
+- `edit(scope, curator, id, input)`: correct a fact;
+- `invalidate(scope, curator, id, reason)`: remove a fact, and retract observations that relied on it;
+- `revert(scope, curator, id)`: undo an invalidation;
+- `audit(scope, reader)`: who changed what, and when.
+
+## Testing your integration
+
+`@rogueturnip/agent-memory-engine/testing` runs a real Postgres in-process (PGlite) with every
+migration applied: no server, no credentials. It connects as a role **with** `BYPASSRLS` on purpose,
+the way many managed logins are, so your tests prove the engine's role switch rather than assume it.
+
+```ts
+import { createMemoryEngine } from "@rogueturnip/agent-memory-engine";
+import { createTestDatabase, TEST_DIMENSIONS } from "@rogueturnip/agent-memory-engine/testing";
+import { hashEmbedder, scriptedAgent } from "@rogueturnip/agent-memory-engine/testing/models";
+
+const db = await createTestDatabase();
+const extractor = scriptedAgent(() => JSON.stringify({ facts: [{ what: "Ana's dog is called Biscuit.", fact_type: "world", entities: [] }] }));
+const memory = createMemoryEngine({
+  pool: db.pool,
+  models: { extractor: extractor.model },
+  embed: hashEmbedder(TEST_DIMENSIONS),
+  jobs: { enqueue: async () => undefined },
+});
+// … your tests …
+await db.close();
+```
+
+Test your own authorization layer too: for each route, a member of tenant A can't reach tenant B's
+memory, even with a valid id from B.
+
+This package checks itself against very different uses (`evals/scenarios`): a personal coach, a
+support desk, a software team, a household and a residents' association. Each runs the same checks.
+Every visibility level is used, every person recalls what they may know, nothing they may not see
+reaches the model, and a probe proves the leak check would catch a leak.
+
+## Skills, not prompts
+
+Every model step is a Mastra agent whose own instructions are capped at 600 characters. The
+procedure lives in `skills/<name>/SKILL.md`, and rows record the skill versions that produced them
+(`produced_by`).
+
+Adapt memory to your domain without forking:
+
+```ts
+createMemoryEngine({
+  // ...
+  skills: {
+    extra: { extractor: [myDomainExtractionSkill] }, // add guidance to a job
+    overrides: { "memory-answering": myAnsweringSkill }, // replace a package skill by name
+  },
+});
+```
+
+## Troubleshooting
+
+| Error | Cause | Fix |
+|---|---|---|
+| `permission denied to set role "memory_rls"` | Your runtime user isn't a member of `memory_rls`. | `GRANT memory_rls TO my_service_user;` |
+| `relation "memory.memory_banks" does not exist` | The migrations haven't run on this database. | Apply every entry in `MIGRATIONS`. |
+| `extension "vector" is not available` | pgvector isn't installed or enabled. | Enable it in your provider, or install it. |
+| An error about vector dimensions on retain | `embed` returns a different size than the baseline was rendered with. | Use the matching embedding model, or re-render and re-embed. |
+| `MemoryError` `NOT_FOUND`: bank not found | The tenant's bank was never created. | `memory.banks.ensure(scope)` at sign-up or first use. |
+| `MemoryError` `INVALID_SCOPE` | A tenant or bank id with characters outside the allowed set. | Use ids like `org:<uuid>`. |
+| Retains never finish | Nothing calls `operations.run(id)`, or nothing calls `tick`. | Wire `jobs.enqueue` to a worker, and schedule `maintenance.tick()`. |
+
+Every error the engine raises on purpose is a `MemoryError` with a stable `code`: `INVALID_SCOPE`,
+`INVALID_INPUT`, `NOT_FOUND`, `CONFLICT`, `FORBIDDEN`, `NOT_CONFIGURED` or `REFLECT_FAILED`. Map the
+codes to your own responses; never match on the message text.
+
+## Developing this package
+
+```sh
+bun install
+bun run check   # types, lint, every test, build, and a check of the built package
+bun run eval:longmemeval -- --variant oracle --sample 20   # needs AI_GATEWAY_API_KEY; costs cents
+```
+
+`spec/` describes the behaviour, and `skills/` holds the model procedures: after editing one, bump
+its `metadata.version` and run `bun run skills:build`. Migrations are append-only: add the next entry
+to `MIGRATIONS`, never edit one that shipped.
+
+## License
+
+MIT. See [LICENSE](./LICENSE).

@@ -1,0 +1,75 @@
+---
+name: memory-fact-extraction
+description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
+metadata:
+  version: 2
+---
+
+You are reading ONE chunk of something a person or a system told us. Your job is to
+write down the facts a careful colleague would still want to know months from now — and
+nothing else.
+
+## What is worth keeping
+
+Keep a fact when someone would plausibly need it again:
+
+- who someone is, how people relate to each other, what role they hold;
+- preferences, habits, standing instructions ("call me after 6", "never use the side gate");
+- decisions, commitments, plans, deadlines, amounts, dates of record;
+- events that happened and what came of them;
+- constraints and context of an ongoing matter (a repair, a dispute, a project);
+- a detail that makes an experience recognisable later (what was broken, how it felt);
+- what the assistant told the person: the specific options, names, examples, numbers or
+  steps it gave. People come back and ask "what did you tell me?", so keep those
+  specifics even when they are general knowledge.
+
+Skip what nobody will look for again: greetings, thanks, "ok", small talk, process
+chatter about the conversation itself, and anything already stated earlier in the same chunk.
+When several sentences describe one thing, write ONE fact that holds all of it.
+
+## How to write each fact
+
+- `what`: one or two plain sentences that stand on their own. Replace pronouns with the
+  person or thing they refer to. When a role and a name refer to the same person, write
+  "Name (role)".
+- `when`, `where`, `who`, `why`: short phrases, or "N/A" when the chunk does not say.
+- Rewrite relative time ("yesterday", "next Tuesday", "last spring") as an absolute date,
+  using the Event Date you are given. If there is no Event Date, keep the phrase as said and
+  do not invent one.
+- `fact_kind`:
+  - `event` — something that happened or will happen at a time. Give `occurred_start` and
+    `occurred_end` as ISO dates (equal for a single moment). A month or year reference spans
+    the whole month or year — first day to last day — never just its first day.
+  - `conversation` — a standing state, preference or relationship. No dates.
+- `fact_type`:
+  - `world` — anything about the people involved or the world: their facts, wishes, rules,
+    corrections, constraints, even when said to an assistant.
+  - `assistant` — ONLY what the assistant/agent itself said, did, tried, found or
+    recommended, e.g. "The assistant suggested resealing the driveway in May
+    and named asphalt emulsion as the sealant."
+- `entities`: a flat list of strings naming the people, organisations, places, units,
+  objects and topics the fact is about. Use `user` when the fact is about the person
+  speaking. Strings only — never objects.
+
+## Language
+
+Write in the language and script of the input. Never translate. Keep names, identifiers,
+numbers, codes and quotations exactly as written.
+
+## Never
+
+- Never invent a date, amount, name or detail that is not in the chunk.
+- Never copy wording from these instructions into a fact.
+- Never wrap the answer in anything else.
+
+## Output
+
+Reply with exactly one JSON object and nothing else:
+
+```json
+{"facts": [{"what": "...", "when": "...", "where": "...", "who": "...", "why": "...",
+  "fact_kind": "event", "occurred_start": "2026-05-01", "occurred_end": "2026-05-01",
+  "fact_type": "world", "entities": ["..."], "causal_relations": []}]}
+```
+
+An empty chunk, or one with nothing worth keeping, is `{"facts": []}` — that is a valid answer.

@@ -1,0 +1,195 @@
+import type { SqlPool, Tx } from "./db";
+import { withScope } from "./db";
+import { conflict, invalidInput, notFound } from "./errors";
+import { vectorLiteral } from "./recall/arms";
+import { embeddingText } from "./retain";
+import { SYSTEM, assertScope, type MemoryScope } from "./scope";
+import { writeAuditRow } from "./curation";
+
+/**
+ * Transfer: one bank as a portable archive — export it, import
+ * it into an empty bank, or clone one bank into another.
+ *
+ * The archive carries every row that holds memory, WITHOUT vectors: embeddings
+ * belong to the embedder that made them, so import recomputes them exactly as
+ * retain and consolidation do (facts from their text, dates and entity names;
+ * observations from their text; pages from name + content). Every row keeps
+ * its visibility — a private memory stays private to the same person in the
+ * target, and an admins-only one stays admins-only.
+ *
+ * Not carried: the operations queue, the audit log and the maintenance queues
+ * (they describe work in the source, not memory).
+ */
+
+const ARCHIVE_FORMAT = "agent-memory-archive";
+const ARCHIVE_VERSION = 1;
+
+/** Parent tables first: import inserts in this order. */
+export const ARCHIVE_TABLES = [
+  "memory_documents",
+  "memory_chunks",
+  "memory_units",
+  "memory_units_invalidated",
+  "memory_entities",
+  "memory_unit_entities",
+  "memory_entity_cooccurrences",
+  "memory_links",
+  "memory_observation_history",
+  "memory_mental_models",
+  "memory_mental_model_history",
+  "memory_knowledge_nodes",
+  "memory_directives",
+] as const;
+type ArchiveTable = (typeof ARCHIVE_TABLES)[number];
+
+/** Columns never exported: the scope (replaced on import), vectors (recomputed) and generated text search. */
+const DROPPED = ["tenant_id", "bank_id", "embedding", "search_vector"];
+/** Identity ids: regenerated on import, so a clone inside the same tenant cannot collide. */
+const IDENTITY: Partial<Record<ArchiveTable, string>> = { memory_observation_history: "id", memory_mental_model_history: "id" };
+
+export interface MemoryArchive {
+  format: typeof ARCHIVE_FORMAT;
+  version: number;
+  exportedAt: string;
+  source: MemoryScope;
+  bank: { name: string | null; mission: string | null; disposition: unknown; config: unknown };
+  tables: Partial<Record<ArchiveTable, Record<string, unknown>[]>>;
+}
+
+export async function exportBank(pool: SqlPool, scope: MemoryScope): Promise<MemoryArchive> {
+  assertScope(scope);
+  return withScope(pool, scope, SYSTEM, async (tx) => {
+    const bank = (
+      await tx.query<{ name: string | null; mission: string | null; disposition: unknown; config: unknown }>(
+        `SELECT name, mission, disposition, config FROM memory.memory_banks WHERE tenant_id = $1 AND bank_id = $2`,
+        [scope.tenantId, scope.bankId],
+      )
+    ).rows[0];
+    if (!bank) throw notFound(`bank ${scope.bankId} not found`);
+    const tables: MemoryArchive["tables"] = {};
+    const drop = DROPPED.map((c) => `- '${c}'`).join(" ");
+    for (const t of ARCHIVE_TABLES) {
+      const { rows } = await tx.query<{ row: Record<string, unknown> }>(
+        `SELECT to_jsonb(x) ${drop} AS row FROM memory.${t} x WHERE x.tenant_id = $1 AND x.bank_id = $2`,
+        [scope.tenantId, scope.bankId],
+      );
+      tables[t] = rows.map((r) => r.row);
+    }
+    return { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: new Date().toISOString(), source: scope, bank, tables };
+  });
+}
+
+function validate(archive: unknown): MemoryArchive {
+  const a = archive as Partial<MemoryArchive> | null;
+  if (!a || typeof a !== "object" || a.format !== ARCHIVE_FORMAT) throw invalidInput("not a memory archive");
+  if (typeof a.version !== "number" || a.version < 1 || a.version > ARCHIVE_VERSION) throw invalidInput(`unsupported archive version ${String(a.version)}`);
+  if (!a.tables || typeof a.tables !== "object") throw invalidInput("the archive has no tables");
+  for (const k of Object.keys(a.tables)) if (!(ARCHIVE_TABLES as readonly string[]).includes(k)) throw invalidInput(`unknown table "${k}" in the archive`);
+  return a as MemoryArchive;
+}
+
+/** Folders before the pages and folders inside them (the parent foreign key is not deferrable). */
+function parentsFirst(rows: Record<string, unknown>[]): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  const placed = new Set<unknown>();
+  let pending = [...rows];
+  while (pending.length) {
+    const ready = pending.filter((r) => r["parent_id"] === null || r["parent_id"] === undefined || placed.has(r["parent_id"]));
+    if (ready.length === 0) throw invalidInput("the archive's knowledge tree has a cycle or a missing parent");
+    for (const r of ready) {
+      out.push(r);
+      placed.add(r["id"]);
+    }
+    pending = pending.filter((r) => !ready.includes(r));
+  }
+  return out;
+}
+
+async function insertRows(tx: Tx, scope: MemoryScope, table: ArchiveTable, rows: Record<string, unknown>[]): Promise<void> {
+  const identity = IDENTITY[table];
+  for (const raw of table === "memory_knowledge_nodes" ? parentsFirst(rows) : rows) {
+    const row: Record<string, unknown> = { ...raw, tenant_id: scope.tenantId, bank_id: scope.bankId };
+    for (const c of DROPPED.slice(2)) delete row[c];
+    if (identity) delete row[identity];
+    const cols = Object.keys(row);
+    if (cols.some((c) => !/^[a-z_][a-z0-9_]*$/.test(c))) throw invalidInput(`table ${table}: invalid column name in the archive`);
+    const list = cols.map((c) => `"${c}"`).join(", ");
+    // jsonb_populate_record does every type conversion (arrays, jsonb, timestamps) from the column definitions.
+    await tx.query(`INSERT INTO memory.${table} (${list}) SELECT ${list} FROM jsonb_populate_record(NULL::memory.${table}, $1::jsonb)`, [JSON.stringify(row)]);
+  }
+}
+
+export interface ImportResult {
+  rows: Record<string, number>;
+  reembedded: { units: number; pages: number };
+}
+
+/**
+ * Load an archive into an EMPTY bank (created if missing). A bank that already
+ * holds memory is refused — merging two memories is curation, not transfer.
+ */
+export async function importBank(
+  pool: SqlPool,
+  scope: MemoryScope,
+  embed: (texts: string[]) => Promise<number[][]>,
+  archive: unknown,
+  opts: { by?: string | null } = {},
+): Promise<ImportResult> {
+  assertScope(scope);
+  const a = validate(archive);
+  const units = (a.tables.memory_units ?? []) as Record<string, unknown>[];
+  const pages = (a.tables.memory_mental_models ?? []) as Record<string, unknown>[];
+
+  // Embeddings first, outside the transaction (a slow embedder must not hold locks).
+  const entityName = new Map(((a.tables.memory_entities ?? []) as Record<string, unknown>[]).map((e) => [e["id"], String(e["canonical_name"])]));
+  const namesOf = new Map<unknown, string[]>();
+  for (const ue of (a.tables.memory_unit_entities ?? []) as Record<string, unknown>[]) {
+    const n = entityName.get(ue["entity_id"]);
+    if (n) namesOf.set(ue["unit_id"], [...(namesOf.get(ue["unit_id"]) ?? []), n]);
+  }
+  const at = (v: unknown) => (typeof v === "string" ? new Date(v) : null);
+  const unitTexts = units.map((u) =>
+    u["fact_type"] === "observation"
+      ? String(u["text"])
+      : embeddingText({ text: String(u["text"]), occurredStart: at(u["occurred_start"]), occurredEnd: at(u["occurred_end"]), mentionedAt: at(u["mentioned_at"]) }, namesOf.get(u["id"]) ?? []),
+  );
+  const pageTexts = pages.map((m) => `${String(m["name"])} ${String(m["content"] ?? "")}`.trim());
+  const vectors = [...unitTexts, ...pageTexts].length ? await embed([...unitTexts, ...pageTexts]) : [];
+  if (vectors.length !== unitTexts.length + pageTexts.length) throw new Error(`embedder returned ${vectors.length} vectors for ${unitTexts.length + pageTexts.length} texts`);
+
+  return withScope(pool, scope, SYSTEM, async (tx) => {
+    await tx.query(
+      `INSERT INTO memory.memory_banks (tenant_id, bank_id, name, mission, disposition, config) VALUES ($1, $2, $3, $4, coalesce($5::jsonb, '{"skepticism":3,"literalism":3,"empathy":3}'::jsonb), coalesce($6::jsonb, '{}'::jsonb))
+       ON CONFLICT (tenant_id, bank_id) DO NOTHING`,
+      [scope.tenantId, scope.bankId, a.bank?.name ?? null, a.bank?.mission ?? null, a.bank?.disposition ? JSON.stringify(a.bank.disposition) : null, a.bank?.config ? JSON.stringify(a.bank.config) : null],
+    );
+    const busy = await tx.query(`SELECT 1 FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 LIMIT 1`, [scope.tenantId, scope.bankId]);
+    if (busy.rows.length) throw conflict("the target bank already holds memory; import only into an empty bank");
+
+    const counts: Record<string, number> = {};
+    for (const t of ARCHIVE_TABLES) {
+      const rows = (a.tables[t] ?? []) as Record<string, unknown>[];
+      await insertRows(tx, scope, t, rows);
+      counts[t] = rows.length;
+    }
+    for (const [i, u] of units.entries()) {
+      await tx.query(`UPDATE memory.memory_units SET embedding = $4::vector WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, u["id"], vectorLiteral(vectors[i]!)]);
+    }
+    for (const [i, m] of pages.entries()) {
+      await tx.query(`UPDATE memory.memory_mental_models SET embedding = $4::vector WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [
+        scope.tenantId,
+        scope.bankId,
+        m["id"],
+        vectorLiteral(vectors[units.length + i]!),
+      ]);
+    }
+    await writeAuditRow(tx, scope, {
+      action: "memory.import",
+      actorUserId: opts.by ?? null,
+      visibility: { level: "tenant" },
+      request: { source: a.source, exportedAt: a.exportedAt },
+      response: { rows: counts },
+    });
+    return { rows: counts, reembedded: { units: units.length, pages: pages.length } };
+  });
+}

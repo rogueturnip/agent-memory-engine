@@ -1,0 +1,217 @@
+/**
+ * Recall request/response shapes (spec/recall.md §1, §13) and the settings
+ * that steer it (§3, §16). Wire names are snake_case in the spec; these are
+ * the camelCase TypeScript equivalents.
+ */
+
+import type { Visibility } from "../scope";
+
+export const FACT_TYPES = ["world", "experience", "observation"] as const;
+export type FactType = (typeof FACT_TYPES)[number];
+
+export type Budget = "low" | "mid" | "high";
+export type TagMatch = "any" | "all" | "any_strict" | "all_strict" | "exact";
+
+/** §14.2. Fuzzy leaves (§14.3) are not supported yet and are rejected. */
+export type TagGroup =
+  | { tags: readonly string[]; match?: TagMatch; resolve?: "exact" | "fuzzy" }
+  | { and: readonly TagGroup[] }
+  | { or: readonly TagGroup[] }
+  | { not: TagGroup };
+
+/** The tag part of a request: either a simple filter or groups, never both (§2). */
+export interface TagFilter {
+  tags?: readonly string[] | null;
+  tagsMatch?: TagMatch;
+  tagGroups?: readonly TagGroup[] | null;
+}
+
+export type RerankingMode = "cross_encoder" | "rrf" | "interleave";
+
+export interface RecallRequest extends TagFilter {
+  query: string;
+  /** null or empty = all three. The legacy `opinion` is silently dropped. */
+  types?: readonly string[] | null;
+  budget?: Budget;
+  /** Token budget for returned fact text. Default 4096. */
+  maxTokens?: number;
+  /** Anchor for relative dates and recency. Naive values are UTC. */
+  queryTimestamp?: string;
+  include?: {
+    /** On by default; `null` disables. */
+    entities?: { maxTokens?: number } | null;
+    /** Off by default. */
+    chunks?: { maxTokens?: number } | null;
+    /** Off by default. `maxTokensPerObservation: -1` = one shared budget. */
+    sourceFacts?: { maxTokens?: number; maxTokensPerObservation?: number } | null;
+  };
+  minScores?: { semantic?: number; keyword?: number; reranker?: number; final?: number };
+  /** Replaces date extraction from the query (§4). */
+  temporalWindow?: { start: string | Date; end: string | Date };
+  /** null = bank default (§11). */
+  preferObservations?: boolean | null;
+  trace?: boolean;
+  // ── internal callers ──
+  reranking?: RerankingMode;
+  /** Skip embedding the query. */
+  queryEmbedding?: readonly number[];
+  /** Exclusive bounds on `updated_at` (NOT created_at), applied to every arm. */
+  createdAfter?: string | Date;
+  createdBefore?: string | Date;
+  /**
+   * Only rows at EXACTLY this visibility, on every arm. Narrows what the
+   * viewer can see; never widens it (RLS still applies). Consolidation uses it
+   * so one level's facts only ever meet that level's observations.
+   */
+  visibility?: Visibility;
+}
+
+export interface RecallScores {
+  final: number;
+  /** Normalised cross-encoder score; null for passthrough / rank-scoring providers. */
+  reranker: number | null;
+  semantic: number | null;
+  keyword: number | null;
+}
+
+export interface RecallFact {
+  id: string;
+  text: string;
+  type: FactType;
+  /** Entity canonical names (an observation inherits its sources'). */
+  entities: string[];
+  context: string | null;
+  occurredStart: string | null;
+  occurredEnd: string | null;
+  mentionedAt: string | null;
+  documentId: string | null;
+  chunkId: string | null;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  /** Present when source facts were included. */
+  sourceFactIds?: string[];
+  scores: RecallScores;
+}
+
+export interface RecallEntity {
+  id: string;
+  canonicalName: string;
+  /** Always empty (§12.5). */
+  observations: never[];
+}
+
+export interface RecallChunk {
+  id: string;
+  documentId: string;
+  chunkIndex: number;
+  text: string;
+  truncated: boolean;
+}
+
+export interface RecallResult {
+  results: RecallFact[];
+  entities?: Record<string, RecallEntity>;
+  chunks?: Record<string, RecallChunk>;
+  sourceFacts?: Record<string, RecallFact>;
+  /** Some advertised source id is absent from `sourceFacts`. */
+  sourceFactsTruncated?: boolean;
+  trace?: Record<string, unknown>;
+}
+
+/** A cross-encoder. `passthrough` keeps fusion order and never scores. */
+export interface Reranker {
+  kind: "scoring" | "passthrough";
+  /**
+   * One raw score per document, same order. A SHORTER array means the
+   * reranker stopped partway (timeout): unscored candidates follow the scored
+   * ones in fusion order with a score of 0 (§9.3).
+   */
+  rerank(query: string, documents: string[]): Promise<number[]>;
+}
+
+export type Arm = "semantic" | "bm25" | "graph" | "temporal";
+type BoostLevel = "low" | "medium" | "high";
+
+/**
+ * Strategy boosts (§9.2). Typed hook only — not implemented yet; a non-null
+ * value is rejected so a configured boost never silently does nothing.
+ */
+export type StrategyBoosts = Partial<Record<Arm, BoostLevel>> | null;
+
+export type RecencyMode = "linear" | "exponential" | "none";
+
+/** §3 + §16 + the deployment-level constants this implementation exposes. */
+export interface RecallSettings {
+  enableTextSearch: boolean;
+  enableGraphRetrieval: boolean;
+  enableTemporalRetrieval: boolean;
+  /** false downgrades `cross_encoder` to `rrf`; never changes `interleave`. */
+  enableReranking: boolean;
+  /** Default for §11 when the request leaves it null. */
+  recallPreferObservations: boolean;
+  recallBudgetFunction: "fixed" | "adaptive";
+  budgetFixed: Record<Budget, number>;
+  budgetAdaptiveRatio: Record<Budget, number>;
+  budgetMin: number;
+  budgetMax: number;
+  /** Per-level override of B; applies only when > 0. */
+  budgetOverrides: Record<Budget, number>;
+  /** Cross-encoder candidate cap (pre-rerank trim). */
+  rerankerMaxCandidates: number;
+  /** Per-arm list cap before fusion; 0 = off. */
+  recallMaxCandidatesPerSource: number;
+  bm25MaxQueryTerms: number;
+  bm25SelectiveTerms: boolean;
+  recency: RecencyMode;
+  /** Must equal the baseline's `textSearchConfig`. */
+  textSearchConfig: string;
+  graphTimeoutMs: number;
+  queryMaxTokens: number;
+  strategyBoosts: StrategyBoosts;
+}
+
+export const DEFAULT_RECALL_SETTINGS: RecallSettings = {
+  enableTextSearch: true,
+  enableGraphRetrieval: true,
+  enableTemporalRetrieval: true,
+  enableReranking: true,
+  recallPreferObservations: false,
+  recallBudgetFunction: "fixed",
+  budgetFixed: { low: 100, mid: 300, high: 1000 },
+  budgetAdaptiveRatio: { low: 0.025, mid: 0.075, high: 0.25 },
+  budgetMin: 20,
+  budgetMax: 2000,
+  budgetOverrides: { low: 0, mid: 0, high: 0 },
+  rerankerMaxCandidates: 300,
+  recallMaxCandidatesPerSource: 0,
+  bm25MaxQueryTerms: 16,
+  bm25SelectiveTerms: true,
+  recency: "linear",
+  textSearchConfig: "english",
+  graphTimeoutMs: 10_000,
+  queryMaxTokens: 500,
+  strategyBoosts: null,
+};
+
+/** Spec constants that are not settings. */
+export const RECALL_CONSTANTS = {
+  semanticMinSimilarity: 0.3,
+  graphSeedMinSimilarity: 0.3,
+  graphMaxSeeds: 20,
+  linkExpansionPerEntityLimit: 200,
+  temporalSemanticMinSimilarity: 0.1,
+  temporalPoolSize: 60,
+  temporalEntryPoints: 10,
+  temporalBuckets: 8,
+  spreadingIterations: 5,
+  spreadingFrontier: 20,
+  spreadingNeighbours: 10,
+  spreadingMinWeight: 0.1,
+  spreadingDecay: 0.7,
+  spreadingJoinThreshold: 0.2,
+  rrfK: 60,
+  defaultMaxTokens: 4096,
+  defaultEntitiesMaxTokens: 500,
+  defaultChunksMaxTokens: 8192,
+  defaultSourceFactsMaxTokens: 4096,
+} as const;

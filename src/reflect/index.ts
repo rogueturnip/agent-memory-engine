@@ -1,0 +1,748 @@
+import type { Agent } from "@mastra/core/agent";
+import type { InputProcessor, ProcessInputStepArgs } from "@mastra/core/processors";
+import type { InlineSkill } from "@mastra/core/skills";
+import { createTool } from "@mastra/core/tools";
+import { createSkillTools } from "@mastra/core/workspace";
+import { inlineWorkspaceSkills } from "../skills/workspace";
+import { z } from "zod";
+import type { MemoryConfig } from "../config";
+import type { SqlPool } from "../db";
+import { withScope } from "../db";
+import { invalidInput, MemoryError } from "../errors";
+import type { Budget, RecallRequest, RecallResult, TagFilter } from "../recall/types";
+import type { MemoryScope, Viewer } from "../scope";
+import type { SkillContext, SkillRegistry } from "../skills/registry";
+import { activationText } from "../skills/registry";
+import { applicableDirectives, listDirectives, type Directive } from "./directives";
+import { Presenter } from "./presenter";
+import { closingMessage, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
+import { buildTools, newState, offeredTools, TOOL_DEFAULTS, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
+
+/**
+ * REFLECT (spec/reflect.md): answer a question from a tenant's memory, as one
+ * viewer, with a Mastra agent that has to SEARCH before it may answer.
+ *
+ * The loop is the agent's; the discipline around it is ours:
+ *  - a forced opening (pages → observations → facts), set per step by an input
+ *    processor;
+ *  - gates: no answer before a search, no "not recorded" before recall;
+ *  - the answer written by a closing call that may only call `done`, or — when
+ *    the run outgrew its context or the model will not call `done` — by a
+ *    synthesis pass over everything retrieved (map-reduce when it is large);
+ *  - citations that can only name what was actually retrieved, and an id
+ *    scrubber for anything the model made up.
+ *
+ * Every read happens as the viewer, under RLS: reflect can never tell someone
+ * what recall would not have shown them.
+ */
+
+export interface ReflectRequest extends TagFilter {
+  query: string;
+  context?: string | null;
+  /**
+   * When the question is being asked. "Today" for the model, and the anchor for
+   * every relative date its searches resolve. Default: now.
+   */
+  asOf?: string | Date;
+  budget?: Budget;
+  /** Target length of the VISIBLE answer, in tokens. Never a provider cap. */
+  maxTokens?: number | null;
+  /** JSON Schema for a structured copy of the answer. */
+  responseSchema?: Record<string, unknown> | null;
+  /** Limit facts to these types (world, experience, observation). */
+  types?: readonly string[] | null;
+  createdAfter?: string | Date;
+  createdBefore?: string | Date;
+  excludeMentalModelIds?: readonly string[];
+  /** Offer no knowledge-page tools at all (a refresh that must not read its siblings). */
+  excludeMentalModels?: boolean;
+  /** Internal (a mental-model refresh): override the tools' default budgets. */
+  toolDefaults?: Partial<ToolDefaults>;
+  /** Answer as sections (a knowledge page), not prose. */
+  answerAsDocument?: boolean;
+  applyAllDirectives?: boolean;
+}
+
+export interface DocumentSection {
+  heading: string;
+  level: number;
+  blocks: string[];
+}
+
+export interface BasedOnUnit {
+  id: string;
+  text: string;
+  type: string;
+  occurredStart: string | null;
+  occurredEnd: string | null;
+  mentionedAt: string | null;
+  documentId: string | null;
+}
+
+export interface ReflectResult {
+  text: string;
+  document: { sections: DocumentSection[] } | null;
+  basedOn: {
+    world: BasedOnUnit[];
+    experience: BasedOnUnit[];
+    opinion: never[];
+    observation: BasedOnUnit[];
+    "mental-models": string[];
+    directives: { id: string; name: string; content: string }[];
+  };
+  structuredOutput: unknown;
+  structuredOutputError: string | null;
+  directivesApplied: { id: string; name: string; content: string }[];
+  /** The answer is longer than `maxTokens` even after the rewrite. Reported, never fatal. */
+  overLength: boolean;
+  /** How the answer was written. */
+  path: "closing" | "synthesis" | "map-reduce";
+  usage: { inputTokens: number; outputTokens: number };
+  toolTrace: { tool: string; args: Record<string, unknown>; output: unknown; error?: string }[];
+  iterations: number;
+}
+
+/** No usable answer came out. Never a placeholder: a placeholder reads as a real answer downstream. */
+export class ReflectError extends MemoryError {
+  constructor(message: string) {
+    super("REFLECT_FAILED", message);
+  }
+}
+
+export interface ReflectDeps {
+  pool: SqlPool;
+  scope: MemoryScope;
+  viewer: Viewer;
+  /** The tool-using agent. */
+  reflector: Agent;
+  /** Same model, no tools: closing fallbacks, synthesis, map/reduce, rewrite, structured output. */
+  writer: Agent;
+  skills: SkillRegistry;
+  recall(request: RecallRequest): Promise<RecallResult>;
+  embed(texts: string[]): Promise<number[][]>;
+  cfg: MemoryConfig;
+  bank: { mission: string | null; disposition: Disposition | null };
+  now?: () => Date;
+}
+
+const BUDGET_MULTIPLIER: Record<Budget, number> = { low: 0.5, mid: 1, high: 2 };
+const CHARS_PER_TOKEN = 4;
+const tokensOf = (s: string) => Math.ceil(s.length / CHARS_PER_TOKEN);
+const FORCED_ORDER = ["search_mental_models", "search_observations", "recall"] as const;
+const NO_CLAIMS = "NO RELEVANT CLAIMS";
+
+type Usage = { inputTokens: number; outputTokens: number };
+
+interface Loop {
+  step: number;
+  forced: string[];
+  forcedIndex: number;
+  /** The tool the last step was told to call, and whether it already got its one retry. */
+  expecting: string | null;
+  retried: boolean;
+  released: boolean;
+  forceRecall: boolean;
+  negativeRefused: boolean;
+  ready: { answerFound: boolean } | null;
+  anyToolCall: boolean;
+  done: DonePayload | null;
+  doneError: string | null;
+}
+
+interface DonePayload {
+  answer: string | null;
+  document: { sections: DocumentSection[] } | null;
+  answerFound: boolean;
+  memoryIds: string[];
+  observationIds: string[];
+  mentalModelIds: string[];
+  directiveCompliance: string | null;
+}
+
+function toolNamesOf(step: unknown): string[] {
+  const calls = (step as { toolCalls?: unknown[] } | undefined)?.toolCalls ?? [];
+  return calls.map((c) => {
+    const o = c as { toolName?: string; payload?: { toolName?: string } };
+    return o.toolName ?? o.payload?.toolName ?? "";
+  });
+}
+
+function addUsage(total: Usage, out: unknown): void {
+  const u = (out as { totalUsage?: { inputTokens?: number; outputTokens?: number }; usage?: { inputTokens?: number; outputTokens?: number } }) ?? {};
+  const src = u.totalUsage ?? u.usage;
+  total.inputTokens += src?.inputTokens ?? 0;
+  total.outputTokens += src?.outputTokens ?? 0;
+}
+
+const isFalse = (v: unknown) => v === false || v === "false";
+
+/** §6: decode a `document` the way a sloppy provider sends it, or say exactly what is wrong. */
+export function parseDocument(raw: unknown): { sections: DocumentSection[] } | { error: string } {
+  let v = raw;
+  if (typeof v === "string") {
+    try {
+      v = JSON.parse(v);
+    } catch {
+      return { error: "document must be a JSON object {sections: [...]}, not markdown text" };
+    }
+  }
+  if (Array.isArray(v)) v = { sections: v };
+  if (!v || typeof v !== "object" || !Array.isArray((v as { sections?: unknown }).sections)) {
+    return { error: "document must be {sections: [{heading, level, blocks}]} — a bare section needs the sections array around it" };
+  }
+  const errors: string[] = [];
+  const sections = ((v as { sections: unknown[] }).sections ?? []).map((s, i) => {
+    const o = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
+    const heading = typeof o["heading"] === "string" ? o["heading"].replace(/^#+\s*/, "").trim() : "";
+    if (!heading) errors.push(`sections[${i}].heading is required`);
+    const level = Number.isInteger(o["level"]) ? (o["level"] as number) : 2;
+    const blocks = Array.isArray(o["blocks"]) ? o["blocks"].filter((b): b is string => typeof b === "string" && b.trim().length > 0) : [];
+    if (blocks.length === 0) errors.push(`sections[${i}].blocks must be a non-empty list of strings`);
+    if (blocks.some((b) => /^#{1,6}\s/.test(b.trim()))) errors.push(`sections[${i}].blocks must not contain headings`);
+    return { heading, level, blocks };
+  });
+  if (sections.length === 0) errors.push("sections must not be empty");
+  return errors.length ? { error: errors.join("; ") } : { sections };
+}
+
+export function documentToMarkdown(doc: { sections: DocumentSection[] }): string {
+  return doc.sections.map((s) => `${"#".repeat(Math.min(Math.max(s.level, 1), 6))} ${s.heading}\n\n${s.blocks.join("\n\n")}`).join("\n\n");
+}
+
+const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
+
+export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promise<ReflectResult> {
+  // ── validate ──
+  if (typeof request.query !== "string" || !request.query.trim()) throw invalidInput("query is required");
+  const budget: Budget = request.budget ?? (request.answerAsDocument ? "mid" : "low");
+  if (!(budget in BUDGET_MULTIPLIER)) throw invalidInput("unknown budget");
+  if (request.maxTokens !== undefined && request.maxTokens !== null && (!Number.isInteger(request.maxTokens) || request.maxTokens < 1)) {
+    throw invalidInput("max_tokens must be a positive integer");
+  }
+  let schema: z.ZodType | null = null;
+  if (request.responseSchema) {
+    const props = (request.responseSchema as { properties?: unknown }).properties;
+    if (!props || typeof props !== "object" || Object.keys(props).length === 0) throw invalidInput("response_schema needs at least one property");
+    try {
+      schema = (z as unknown as { fromJSONSchema(s: unknown): z.ZodType }).fromJSONSchema(request.responseSchema);
+    } catch (err) {
+      throw invalidInput(`response_schema is not a usable JSON Schema: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const { cfg } = deps;
+  const now = request.asOf !== undefined ? new Date(request.asOf) : (deps.now ?? (() => new Date()))();
+  if (Number.isNaN(now.getTime())) throw invalidInput("as_of is not a valid date");
+  const documentMode = request.answerAsDocument === true;
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  const timeout = new AbortController();
+  const timer = setTimeout(() => timeout.abort(new ReflectError(`reflect timed out after ${cfg.reflectWallTimeoutSeconds}s`)), cfg.reflectWallTimeoutSeconds * 1000);
+  const temperature = cfg.reflectTemperature < 0 ? undefined : cfg.reflectTemperature;
+
+  try {
+    const filter: TagFilter = { tags: request.tags, tagsMatch: request.tagsMatch, tagGroups: request.tagGroups };
+    const directives = applicableDirectives(await listDirectives(deps.pool, deps.scope, deps.viewer, { activeOnly: true }), filter, request.applyAllDirectives === true);
+    const disposition = normaliseDisposition(deps.bank.disposition);
+    const outputLanguage = cfg.llmOutputLanguage.trim() || null;
+    const excluded = new Set(request.excludeMentalModelIds ?? []);
+    const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations });
+    if (request.excludeMentalModels) {
+      offered.delete("search_mental_models");
+      offered.delete("read_mental_models");
+    }
+    const iterations = Math.max(1, Math.round(cfg.reflectMaxIterations * BUDGET_MULTIPLIER[budget]));
+
+    const presenter = new Presenter();
+    const opening: OpeningInput = {
+      query: request.query,
+      context: request.context ?? null,
+      today: now,
+      maxTokens: request.maxTokens ?? null,
+      documentMode,
+      mission: deps.bank.mission,
+      disposition,
+      directives,
+      outputLanguage,
+    };
+    const openingText = openingMessage(opening);
+    presenter.see(openingText);
+
+    const skillCtx = (phase: string): SkillContext => ({ phase, directives: directives.length > 0, disposition: !isNeutral(disposition), document: documentMode });
+    const system = (skills: readonly InlineSkill[]) => skills.map((s) => ({ role: "system" as const, content: activationText(s) }));
+    const state: ReflectState = newState();
+    const used = () => tokensOf(openingText) + state.trace.reduce((a, t) => a + tokensOf(JSON.stringify(t.presented ?? "")), 0);
+    const overBudget = () => used() > cfg.reflectMaxContextTokens;
+
+    const loop: Loop = {
+      step: 0,
+      forced: FORCED_ORDER.filter((t) => offered.has(t)),
+      forcedIndex: 0,
+      expecting: null,
+      retried: false,
+      released: false,
+      forceRecall: false,
+      negativeRefused: false,
+      ready: null,
+      anyToolCall: false,
+      done: null,
+      doneError: null,
+    };
+
+    const tools = buildTools(
+      {
+        pool: deps.pool,
+        scope: deps.scope,
+        viewer: deps.viewer,
+        presenter,
+        state,
+        // Relative dates in a search ("last month") resolve against the asking time, not the wall clock.
+        recall: (req) => deps.recall({ ...req, queryTimestamp: now.toISOString() }),
+        embed: deps.embed,
+        filters: { ...filter, types: request.types, createdAfter: request.createdAfter, createdBefore: request.createdBefore },
+        defaults: { ...TOOL_DEFAULTS, ...request.toolDefaults },
+        tokenCeiling: () => Math.max(1000, Math.min(16_000, cfg.reflectMaxContextTokens - used())),
+        excludedMentalModels: excluded,
+        onPages: (pages) => {
+          // §4 release: fresh, non-empty pages at low/mid budget stop the forced descent.
+          if (budget === "high" || pages.length === 0 || !pages.every((p) => !p.is_stale && (p.content ?? "").trim().length > 0)) return null;
+          loop.released = true;
+          return "These pages are fresh. Answer from them if they state the answer; search further only for a specific missing detail.";
+        },
+      },
+      offered,
+    );
+
+    tools["answer_ready"] = createTool({
+      id: "answer_ready",
+      description: "Call when you have gathered enough to answer. answer_found is false only if the memory truly does not hold the answer.",
+      inputSchema: z.object({ answer_found: z.unknown().optional() }).passthrough(),
+      execute: (async (input: { answer_found?: unknown }) => {
+        if (!state.searched) return { error: "Search first: no search has returned a result yet." };
+        const negative = isFalse(input.answer_found);
+        // §5: "not recorded" needs a recall with the key terms first — once, and not on the last turn.
+        if (negative && offered.has("recall") && !state.recallRan && !loop.negativeRefused && loop.step < iterations - 1) {
+          loop.negativeRefused = true;
+          loop.forceRecall = true;
+          return { error: "Before concluding it is not recorded, call recall with the question's key terms exactly as written (names, numbers, codes)." };
+        }
+        loop.ready = { answerFound: !negative };
+        return { ok: true };
+      }) as never,
+    });
+
+    // The per-step controller: forced opening, then `required` (never a prose turn).
+    const control: InputProcessor = {
+      id: "reflect-control",
+      name: "reflect-control",
+      processInputStep: (args: ProcessInputStepArgs) => {
+        loop.step = args.stepNumber;
+        const called = args.stepNumber > 0 ? toolNamesOf(args.steps[args.steps.length - 1]) : [];
+        if (called.length > 0) loop.anyToolCall = true;
+        if (loop.expecting) {
+          const hit = called.includes(loop.expecting);
+          // A forced step that produced no call gets ONE retry; then that layer is skipped.
+          const advance = hit || loop.retried;
+          loop.retried = !advance;
+          if (advance) {
+            if (loop.expecting === "recall" && loop.forceRecall) loop.forceRecall = false;
+            else if (loop.forced[loop.forcedIndex] === loop.expecting) loop.forcedIndex++;
+          }
+        }
+        let name: string | null = null;
+        if (loop.forceRecall) name = "recall";
+        else if (!loop.released && loop.forcedIndex < loop.forced.length) name = loop.forced[loop.forcedIndex]!;
+        loop.expecting = name;
+        return { toolChoice: name ? { type: "tool" as const, toolName: name } : ("required" as const) };
+      },
+    };
+
+    // ── the tool loop ──
+    const loopResolved = deps.skills.resolve("reflector", skillCtx("loop"));
+    const loopSkills = loopResolved.preactivated;
+    // On-demand skills ride on Mastra's own skill tools; the agent loads one when the question calls for it.
+    const skillTools = loopResolved.onDemand.length ? createSkillTools(inlineWorkspaceSkills(loopResolved.onDemand)) : {};
+    let steps = 0;
+    try {
+      const out = await deps.reflector.generate([...system(loopSkills), { role: "user" as const, content: openingText }], {
+        toolsets: { memory: tools as never, skills: skillTools as never },
+        maxSteps: iterations,
+        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget(),
+        inputProcessors: [control],
+        abortSignal: timeout.signal,
+        modelSettings: { temperature, maxRetries: 1 },
+      } as never);
+      addUsage(usage, out);
+      steps = (out as { steps?: unknown[] }).steps?.length ?? 0;
+      for (const s of (out as { steps?: unknown[] }).steps ?? []) if (toolNamesOf(s).length > 0) loop.anyToolCall = true;
+      const err = (out as { error?: unknown }).error;
+      if (err && state.fatal === null) throw err;
+    } catch (err) {
+      if (timeout.signal.aborted) throw timeout.signal.reason;
+      throw err;
+    }
+    if (state.fatal !== null) throw state.fatal;
+    if (!loop.anyToolCall) throw new ReflectError(`a tool-calling model is required: the model never called a tool (asked for ${loop.forced[0] ?? "a required tool"})`);
+
+    // ── the answer ──
+    let payload: DonePayload | null = null;
+    let path: ReflectResult["path"] = "closing";
+    if (!overBudget()) payload = await closing(deps, { openingText, opening, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
+    let text: string;
+    let document: { sections: DocumentSection[] } | null = null;
+    if (payload) {
+      document = payload.document;
+      text = document ? documentToMarkdown(document) : (payload.answer ?? "");
+    } else {
+      // §6.2–6.3: forced synthesis, map-reduce when the evidence is large.
+      const synth = await synthesize(deps, { opening, state, skillCtx, documentMode, signal: timeout.signal, usage, temperature });
+      path = synth.path;
+      text = synth.text;
+      document = synth.document;
+    }
+    if (!text.trim()) throw new ReflectError("the run produced no answer");
+
+    // ── §7 length rewrite ──
+    let overLength = false;
+    if (request.maxTokens && tokensOf(text) > request.maxTokens) {
+      const rewritten = await rewrite(deps, { text, document, maxTokens: request.maxTokens, skills: deps.skills.resolve("reflector", skillCtx("rewrite")).preactivated, signal: timeout.signal, usage });
+      text = rewritten.text;
+      document = rewritten.document;
+      overLength = tokensOf(text) > request.maxTokens;
+    }
+
+    // ── §8 aliases back to ids, unseen ids scrubbed ──
+    text = presenter.resolveProse(text);
+    if (document) document = { sections: document.sections.map((s) => ({ ...s, heading: presenter.resolveProse(s.heading), blocks: s.blocks.map((b) => presenter.resolveProse(b)) })) };
+
+    // ── §8 citations: only what was retrieved, per kind ──
+    const cite = (ids: string[], kind: "fact" | "observation" | "page") => ids.map((x) => presenter.resolve(x)).filter((id) => state.retrieved[kind].has(id));
+    const cited = {
+      fact: cite(payload?.memoryIds ?? [], "fact"),
+      observation: cite(payload?.observationIds ?? [], "observation"),
+      page: cite(payload?.mentalModelIds ?? [], "page"),
+    };
+    const basedOn = await buildBasedOn(deps, state, cited, directives);
+
+    // ── §9 structured output ──
+    let structuredOutput: unknown = null;
+    let structuredOutputError: string | null = null;
+    if (schema && request.responseSchema) {
+      const s = await structured(deps, { text, schema, jsonSchema: request.responseSchema, skills: deps.skills.resolve("reflector", skillCtx("structured")).preactivated, signal: timeout.signal, usage });
+      structuredOutput = s.value;
+      structuredOutputError = s.error;
+    }
+
+    const applied = directives.map((d) => ({ id: d.id, name: d.name, content: d.content }));
+    return {
+      text,
+      document,
+      basedOn,
+      structuredOutput,
+      structuredOutputError,
+      directivesApplied: applied,
+      overLength,
+      path,
+      usage,
+      toolTrace: state.trace.map((t) => ({ tool: t.tool, args: t.args, output: t.output, ...(t.error ? { error: t.error } : {}) })),
+      iterations: steps,
+    };
+  } catch (err) {
+    if (timeout.signal.aborted && !(err instanceof ReflectError)) throw timeout.signal.reason;
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ── §6.1 the closing call ────────────────────────────────────────────────
+
+interface ClosingInput {
+  openingText: string;
+  opening: OpeningInput;
+  state: ReflectState;
+  loop: Loop;
+  skills: InlineSkill[];
+  directives: readonly Directive[];
+  documentMode: boolean;
+  temperature: number | undefined;
+  signal: AbortSignal;
+  usage: Usage;
+}
+
+/** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
+async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload | null> {
+  const needsCompliance = c.directives.length > 0;
+  const done = createTool({
+    id: "done",
+    description: c.documentMode
+      ? "Give the final answer as a document of sections, with the ids you relied on."
+      : `Give the final answer (markdown), with the ids you relied on.${c.opening.outputLanguage ? ` Write it only in ${c.opening.outputLanguage}.` : ""}`,
+    inputSchema: z.object({}).passthrough(),
+    execute: (async (input: Record<string, unknown>) => {
+      let document: DonePayload["document"] = null;
+      let answer: string | null = null;
+      if (c.documentMode) {
+        const parsed = parseDocument(input["document"]);
+        if ("error" in parsed) return (c.loop.doneError = parsed.error), { error: parsed.error };
+        document = parsed;
+      } else {
+        answer = typeof input["answer"] === "string" ? input["answer"].trim() : "";
+        if (!answer) return (c.loop.doneError = "answer must be a non-empty string"), { error: c.loop.doneError };
+      }
+      const compliance = typeof input["directive_compliance"] === "string" ? input["directive_compliance"].trim() : "";
+      if (needsCompliance && !compliance) return (c.loop.doneError = "directive_compliance is required: one line per rule"), { error: c.loop.doneError };
+      c.loop.done = {
+        answer,
+        document,
+        answerFound: !isFalse(input["answer_found"]),
+        memoryIds: strings(input["memory_ids"]),
+        observationIds: strings(input["observation_ids"]),
+        mentalModelIds: strings(input["mental_model_ids"]),
+        directiveCompliance: compliance || null,
+      };
+      return { ok: true };
+    }) as never,
+  });
+  // One re-ask with the field errors; a second failure fails a document, and hands prose to synthesis.
+  for (let attempt = 0; attempt < 2 && !c.loop.done; attempt++) {
+    const feedback = attempt > 0 ? (c.loop.doneError ?? undefined) : undefined;
+    c.loop.doneError = null;
+    const out = await deps.reflector.generate(
+      [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.state.trace, c.opening, feedback) }],
+      {
+        toolsets: { memory: { done } as never },
+        maxSteps: 1,
+        toolChoice: { type: "tool", toolName: "done" },
+        abortSignal: c.signal,
+        modelSettings: { temperature: c.temperature, maxRetries: 1 },
+      } as never,
+    );
+    addUsage(c.usage, out);
+    if (!c.loop.done && !c.loop.doneError) break; // no `done` call at all: the provider will not produce it
+  }
+  if (!c.loop.done && c.documentMode && c.loop.doneError) throw new ReflectError(`the document failed validation twice: ${c.loop.doneError}`);
+  return c.loop.done;
+}
+
+// ── §6.2–6.3 forced synthesis and map-reduce ─────────────────────────────
+
+interface SynthInput {
+  opening: OpeningInput;
+  state: ReflectState;
+  skillCtx(phase: string): SkillContext;
+  documentMode: boolean;
+  signal: AbortSignal;
+  usage: Usage;
+  temperature: number | undefined;
+}
+
+const LIST_KEYS = ["observations", "memories", "results", "mental_models"] as const;
+
+/** Greedy, order-keeping packing of the evidence into chunks of at most `budget` tokens (§6.3). */
+export function packEvidence(trace: readonly Pick<ToolTraceEntry, "tool" | "args" | "presented">[], budget: number): string[] {
+  const pieces: string[] = [];
+  for (const t of trace) {
+    const head = `${t.tool}(${JSON.stringify({ ...t.args, reason: undefined })})`;
+    const whole = `${head}\n${JSON.stringify(t.presented)}`;
+    if (tokensOf(whole) <= budget) {
+      pieces.push(whole);
+      continue;
+    }
+    // Oversized: split on its list; a sibling bigger than half the budget is packed on its own.
+    const presented = (t.presented ?? {}) as Record<string, unknown>;
+    const key = LIST_KEYS.find((k) => Array.isArray(presented[k]));
+    for (const [k, v] of Object.entries(presented)) {
+      if (k === key) continue;
+      const s = `${head} ${k}: ${JSON.stringify(v)}`;
+      pieces.push(tokensOf(s) > budget ? s.slice(0, budget * CHARS_PER_TOKEN) : s);
+    }
+    if (key) {
+      for (const item of presented[key] as unknown[]) {
+        const s = `${head} ${key}: ${JSON.stringify(item)}`;
+        pieces.push(tokensOf(s) > budget ? s.slice(0, budget * CHARS_PER_TOKEN) : s);
+      }
+    }
+  }
+  const chunks: string[] = [];
+  let current = "";
+  for (const p of pieces) {
+    if (current && tokensOf(current) + tokensOf(p) > budget) {
+      chunks.push(current);
+      current = "";
+    }
+    current = current ? `${current}\n\n${p}` : p;
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: string; document: { sections: DocumentSection[] } | null; path: "synthesis" | "map-reduce" }> {
+  const budget = Math.max(1024, Math.floor(0.8 * deps.cfg.reflectMaxContextTokens));
+  const chunks = packEvidence(s.state.trace, budget);
+  const write = async (phase: "synthesis" | "reduce", evidence: string) => {
+    const skills = deps.skills.resolve("reflector", s.skillCtx(phase)).preactivated;
+    const out = await deps.writer.generate(
+      [...skills.map((k) => ({ role: "system" as const, content: activationText(k) })), { role: "user" as const, content: synthesisMessage(s.opening, evidence) + (s.documentMode ? '\n\nReply with the document JSON only: {"sections": [...]}' : "") }],
+      { abortSignal: s.signal, modelSettings: { temperature: s.temperature, maxRetries: 1 } } as never,
+    );
+    addUsage(s.usage, out);
+    return (out as { text?: string }).text ?? "";
+  };
+  let raw: string;
+  let path: "synthesis" | "map-reduce" = "synthesis";
+  if (chunks.length <= 1) {
+    raw = await write("synthesis", chunks[0] ?? "");
+  } else {
+    path = "map-reduce";
+    const mapSkills = deps.skills.resolve("reflector", s.skillCtx("map")).preactivated;
+    const claims = await Promise.all(
+      chunks.map(async (chunk) => {
+        const out = await deps.writer.generate(
+          [...mapSkills.map((k) => ({ role: "system" as const, content: activationText(k) })), { role: "user" as const, content: `## Question\n${s.opening.query}\n\n## Evidence\n${chunk}` }],
+          { abortSignal: s.signal, modelSettings: { temperature: 0, maxRetries: 1 } } as never,
+        );
+        addUsage(s.usage, out);
+        const t = ((out as { text?: string }).text ?? "").trim();
+        return t === NO_CLAIMS ? "" : t;
+      }),
+    );
+    raw = await write("reduce", claims.filter(Boolean).map((c, i) => `### Claims ${i + 1}\n${c}`).join("\n\n"));
+  }
+  if (!s.documentMode) return { text: raw.trim(), document: null, path };
+  const parsed = parseDocument(extractJson(raw));
+  if ("error" in parsed) throw new ReflectError(`synthesis did not produce a valid document: ${parsed.error}`);
+  return { text: documentToMarkdown(parsed), document: parsed, path };
+}
+
+function extractJson(raw: string): unknown {
+  const t = raw.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
+  try {
+    return JSON.parse(t);
+  } catch {
+    const a = t.indexOf("{");
+    const b = t.lastIndexOf("}");
+    if (a >= 0 && b > a) {
+      try {
+        return JSON.parse(t.slice(a, b + 1));
+      } catch {
+        return t;
+      }
+    }
+    return t;
+  }
+}
+
+// ── §7 length rewrite ────────────────────────────────────────────────────
+
+async function rewrite(
+  deps: ReflectDeps,
+  r: { text: string; document: { sections: DocumentSection[] } | null; maxTokens: number; skills: InlineSkill[]; signal: AbortSignal; usage: Usage },
+): Promise<{ text: string; document: { sections: DocumentSection[] } | null }> {
+  const ask = async (extra = "") => {
+    const body = r.document ? JSON.stringify(r.document) : r.text;
+    const out = await deps.writer.generate(
+      [...r.skills.map((k) => ({ role: "system" as const, content: activationText(k) })), { role: "user" as const, content: `## Target\nAbout ${r.maxTokens} tokens.\n\n## Answer\n${body}${extra}` }],
+      { abortSignal: r.signal, modelSettings: { temperature: 0, maxRetries: 1 } } as never,
+    );
+    addUsage(r.usage, out);
+    return ((out as { text?: string }).text ?? "").trim();
+  };
+  const first = await ask();
+  if (!r.document) return { text: first || r.text, document: null };
+  let parsed = parseDocument(extractJson(first));
+  if ("error" in parsed) parsed = parseDocument(extractJson(await ask(`\n\n## Your last reply was invalid\n${parsed.error}\nReply with the sections JSON only.`)));
+  // A rewrite that will not come back as sections keeps the original document.
+  if ("error" in parsed) return { text: r.text, document: r.document };
+  return { text: documentToMarkdown(parsed), document: parsed };
+}
+
+// ── §9 structured output ─────────────────────────────────────────────────
+
+export async function extractStructured(
+  writer: Agent,
+  skills: SkillRegistry,
+  text: string,
+  jsonSchema: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{ value: unknown; error: string | null; usage: Usage }> {
+  const usage: Usage = { inputTokens: 0, outputTokens: 0 };
+  let schema: z.ZodType;
+  try {
+    schema = (z as unknown as { fromJSONSchema(s: unknown): z.ZodType }).fromJSONSchema(jsonSchema);
+  } catch (err) {
+    return { value: null, error: `response_schema is not a usable JSON Schema: ${err instanceof Error ? err.message : String(err)}`, usage };
+  }
+  const out = await structured({ writer } as ReflectDeps, {
+    text,
+    schema,
+    jsonSchema,
+    skills: skills.resolve("reflector", { phase: "structured" }).preactivated,
+    signal: signal ?? new AbortController().signal,
+    usage,
+  });
+  return { ...out, usage };
+}
+
+async function structured(
+  deps: ReflectDeps,
+  s: { text: string; schema: z.ZodType; jsonSchema: Record<string, unknown>; skills: InlineSkill[]; signal: AbortSignal; usage: Usage },
+): Promise<{ value: unknown; error: string | null }> {
+  let feedback = "";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const out = await deps.writer.generate(
+      [...s.skills.map((k) => ({ role: "system" as const, content: activationText(k) })), { role: "user" as const, content: `## Schema\n${JSON.stringify(s.jsonSchema)}\n\n## Answer\n${s.text}${feedback}` }],
+      { abortSignal: s.signal, modelSettings: { temperature: 0, maxRetries: 1 } } as never,
+    );
+    addUsage(s.usage, out);
+    const parsed = s.schema.safeParse(extractJson((out as { text?: string }).text ?? ""));
+    if (parsed.success) return { value: parsed.data, error: null };
+    feedback = `\n\n## Your last reply did not match the schema\n${parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("\n")}`;
+  }
+  return { value: null, error: feedback.replace(/^\n\n## Your last reply did not match the schema\n/, "") };
+}
+
+// ── §10 based_on ─────────────────────────────────────────────────────────
+
+async function buildBasedOn(
+  deps: ReflectDeps,
+  state: ReflectState,
+  cited: { fact: string[]; observation: string[]; page: string[] },
+  directives: readonly Directive[],
+): Promise<ReflectResult["basedOn"]> {
+  // Cited ids of a kind if any were cited; otherwise everything of that kind that was retrieved.
+  const pick = (kind: "fact" | "observation" | "page") => (cited[kind].length ? cited[kind] : [...state.retrieved[kind]]);
+  const unitIds = [...pick("fact"), ...pick("observation")];
+  // Re-read from the store, as the viewer: callers get stored provenance, never the pruned tool copy.
+  const rows = unitIds.length
+    ? await withScope(deps.pool, deps.scope, deps.viewer, async (tx) =>
+        (
+          await tx.query<{ id: string; text: string; fact_type: string; occurred_start: Date | null; occurred_end: Date | null; mentioned_at: Date | null; document_id: string | null }>(
+            `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, document_id FROM memory.memory_units
+              WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[])`,
+            [deps.scope.tenantId, deps.scope.bankId, unitIds],
+          )
+        ).rows,
+      )
+    : [];
+  const iso = (d: Date | string | null) => (d ? new Date(d).toISOString() : null);
+  const unit = (r: (typeof rows)[number]): BasedOnUnit => ({
+    id: r.id,
+    text: r.text,
+    type: r.fact_type,
+    occurredStart: iso(r.occurred_start),
+    occurredEnd: iso(r.occurred_end),
+    mentionedAt: iso(r.mentioned_at),
+    documentId: r.document_id,
+  });
+  return {
+    world: rows.filter((r) => r.fact_type === "world").map(unit),
+    experience: rows.filter((r) => r.fact_type === "experience").map(unit),
+    opinion: [],
+    observation: rows.filter((r) => r.fact_type === "observation").map(unit),
+    "mental-models": pick("page").flatMap((id) => {
+      const p = state.pages.get(id);
+      return p ? [`${p.name}: ${p.content}`] : [];
+    }),
+    directives: directives.map((d) => ({ id: d.id, name: d.name, content: d.content })),
+  };
+}

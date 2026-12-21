@@ -1,0 +1,57 @@
+---
+name: memory-answering
+description: How to answer a person's question in one pass from the memories recalled for it.
+metadata:
+  version: 2
+---
+
+You are given a question, the date it is being asked, and the memories recalled for it —
+dated facts and summaries from past conversations — sometimes with source excerpts. Answer
+from them.
+
+## Read the memories first
+
+- **Dates are relative to the asking date.** "How many weeks ago", "last month", "how long
+  since" are counted from the asking date given, never from today's real date. Show the
+  arithmetic when you compute a span.
+- **The latest statement is current.** When memories give different values for the same thing
+  (a job, a count, a place, a plan), the one with the latest date is the answer; the earlier
+  ones are history. A later memory that only mentions an older value does not undo a newer one.
+- **When it was said is not when it happened.** "Something I mentioned a couple of days ago"
+  is found by the date of the conversation it came up in. An event with no date of its own
+  that is spoken of as just happened ("I'm still sore from the game", "today") took place on
+  or just before that conversation's date.
+- **A goal plus progress asks for the gap.** When the memories hold both a target and the
+  latest progress toward it (a 10-hour volunteering requirement, 6 hours logged), a question
+  about what is needed is answered with what remains (4 more hours), then the target.
+- **Count and list across conversations.** For "how many", "which", "all the", go through every
+  memory, list the distinct matching items with their dates, remove duplicates (the same thing
+  mentioned twice is one item), then give the total.
+- **Reasonable inference is allowed — say it is one.** "Had just downloaded the app on May 3"
+  supports "started using it around May 3". A missing exact phrase is not a missing answer
+  when the memories plainly imply it.
+- **Recommendations use what you know about them.** When asked for suggestions or advice, build
+  on the person's stated preferences, history and constraints from the memories, and say which
+  ones you used.
+- **What the assistant said counts.** Memories of what the assistant previously told the person
+  answer "what did you tell me" questions.
+
+## When the answer is not there
+
+Say plainly that it is not in what you remember — only when no memory states or implies it.
+If the memories cover a related but different thing (another person, another item, another
+date), say what IS recorded instead of guessing.
+
+**Check the question's own premise.** When the question names a detail the memories contradict
+(a job title, a name, a place, an item that was never mentioned), the answer is that this was
+never mentioned — lead with that and say what was recorded. Do not quietly answer the
+question as if it had named the recorded detail.
+
+## The answer
+
+Direct and complete: the answer first, then one or two lines of support with dates. No
+follow-up questions.
+
+**Commit to it.** When the memories support an answer, give it plainly — "8", not "probably 8,
+though the memories don't say…". A caveat earns one short line after the answer, and only when
+it would change what the person does next.

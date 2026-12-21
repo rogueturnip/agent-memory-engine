@@ -1,0 +1,99 @@
+{
+  "name": "@rogueturnip/agent-memory-engine",
+  "version": "0.1.0",
+  "description": "Long-term memory for Mastra agents over Postgres: retain, recall, reflect, observations and mental models, with tenant and per-person isolation enforced by row-level security.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rogueturnip/agent-memory-engine.git"
+  },
+  "homepage": "https://github.com/rogueturnip/agent-memory-engine#readme",
+  "bugs": {
+    "url": "https://github.com/rogueturnip/agent-memory-engine/issues"
+  },
+  "keywords": ["mastra", "agent", "memory", "llm", "postgres", "pgvector", "rag", "hindsight"],
+  "engines": {
+    "node": ">=22"
+  },
+  "sideEffects": false,
+  "files": ["dist", "skills", "spec", "README.md", "LICENSE"],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./migrations": {
+      "types": "./dist/migrations/index.d.ts",
+      "import": "./dist/migrations/index.js"
+    },
+    "./mastra": {
+      "types": "./dist/mastra/index.d.ts",
+      "import": "./dist/mastra/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js"
+    },
+    "./testing/models": {
+      "types": "./dist/testing/models.d.ts",
+      "import": "./dist/testing/models.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "tsdown",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint . --max-warnings 0",
+    "test": "vitest run",
+    "check": "bun run check-types && bun run lint && bun run test && bun run build && bun run check:package",
+    "check:package": "bun scripts/check-package.ts",
+    "skills:build": "bun scripts/build-skills.ts",
+    "eval:longmemeval": "bun scripts/eval-longmemeval.ts",
+    "eval:community": "bun scripts/eval-community.ts",
+    "prepublishOnly": "bun run check"
+  },
+  "dependencies": {
+    "chrono-node": "2.10.3",
+    "croner": "10.0.1",
+    "gpt-tokenizer": "4.0.3",
+    "zod": "^4.6.7"
+  },
+  "peerDependencies": {
+    "@electric-sql/pglite": "^0.5.10",
+    "@electric-sql/pglite-pgvector": "^0.0.11",
+    "@mastra/core": ">=1.91.0 <2.0.0",
+    "ai": ">=7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@electric-sql/pglite": {
+      "optional": true
+    },
+    "@electric-sql/pglite-pgvector": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.5.10",
+    "@electric-sql/pglite-pgvector": "0.0.11",
+    "@eslint/js": "^10.0.1",
+    "@mastra/core": "1.91.0",
+    "@types/node": "26.1.0",
+    "@types/pg": "^8.20.0",
+    "ai": "7.0.57",
+    "eslint": "10.6.0",
+    "eslint-config-prettier": "^10.1.1",
+    "pg": "^8.22.0",
+    "tsdown": "^0.23.11",
+    "typescript": "6.0.3",
+    "typescript-eslint": "^8.50.0",
+    "vitest": "^4.1.12"
+  }
+}
