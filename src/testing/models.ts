@@ -1,3 +1,4 @@
+import type { MastraModelConfig } from "@mastra/core/llm";
 import { Agent } from "@mastra/core/agent";
 import { MockLanguageModelV3 } from "ai/test";
 
@@ -71,7 +72,11 @@ export function scriptedAgent(reply: (call: ScriptedCall, n: number) => Scripted
   // Like the engine's own agents (engine.ts): no default error processors, so a
   // thrown reply reaches the engine's retry policy exactly once per call.
   const agent = new Agent({ id: "scripted", name: "scripted", instructions: "Test model.", model, errorProcessorDefaults: false });
-  return { agent, calls, model };
+  // Typed as Mastra's own model config, not as the mock's class. The mock comes
+  // from the host's `ai`, and a newer `ai` (7.1) types it against a newer
+  // provider spec than the one Mastra pins, though it runs the same. Found by
+  // scripts/check-consumer.sh installing the package next to the latest `ai`.
+  return { agent, calls, model: model as unknown as MastraModelConfig };
 }
 
 export function hashEmbedder(dimensions: number) {

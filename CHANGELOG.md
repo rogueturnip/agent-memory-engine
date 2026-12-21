@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `scriptedAgent().model` is typed as Mastra's model config, so the testing helpers type-check
+  with a newer `ai` than the one Mastra pins.
+- CI and releases install the packed package into an empty project and check it there.
 - **Changed default:** recall drops raw facts an observation in the result already covers
   (`recallPreferObservations` now `true`). Set it to `false` on a bank, or pass `preferObservations: false`, to keep them.
 - Recall results give each observation a `proofCount`: how many memories back it.

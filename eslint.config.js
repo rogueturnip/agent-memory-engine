@@ -13,5 +13,5 @@ export default [
     files: ["scripts/**", "evals/**", "**/__tests__/**", "**/*.test.ts", "*.config.ts", "*.config.js"],
     rules: { "no-console": "off" },
   },
-  { ignores: ["dist/**", "coverage/**", "node_modules/**"] },
+  { ignores: ["dist/**", "coverage/**", "node_modules/**", "scripts/consumer/**"] }, // consumer/: type-checked by check-consumer.sh in a clean install
 ];

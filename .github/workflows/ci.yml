@@ -21,3 +21,6 @@ jobs:
       - run: bun install --frozen-lockfile
       # Types, lint, every test (on an in-process Postgres), build, and a check of the built package.
       - run: bun run check
+      # The packed tarball, installed into an empty project as a host would: every provider the
+      # README names type-checks, and a tenant's memory round-trips (offline, scripted models).
+      - run: bun run check:consumer

@@ -246,7 +246,7 @@ const embedding = openai.embedding("text-embedding-3-small"); // 1536 dimensions
 export const memory = createMemoryEngine({
   pool, // anything with pg.Pool's connect(), e.g. @neondatabase/serverless's Pool
   models: {
-    extractor: "anthropic/claude-haiku-4-5", // any Mastra model id or model config
+    extractor: "anthropic/claude-haiku-5-5", // any Mastra model id or model config
     // optional, each defaults to extractor: consolidator, deduper, reflector, pageEditor
   },
   embed: async (texts) => (await embedMany({ model: embedding, values: texts })).embeddings,
@@ -324,6 +324,9 @@ reranker: {
 - **The embedding model fixes the schema.** `dimensions` must match its vector size: 1536 for
   `text-embedding-3-small`, 1024 for Titan v2. Changing models later means re-embedding.
 - **The reflector calls tools,** so give it a model that supports tool calling.
+- **Checked on every release:** `bun run check:consumer` installs the packed package into an
+  empty project and type-checks an engine on each provider above, then round-trips a tenant's
+  memory. Set `SMOKE_GATEWAY_KEY` to run that round trip on real models too.
 
 ## Background work
 
@@ -394,7 +397,7 @@ export function assistantFor(session: { orgId: string; userId: string; isAdmin: 
     id: "assistant",
     name: "assistant",
     instructions: "You are a helpful assistant.",
-    model: "anthropic/claude-sonnet-4-5",
+    model: "anthropic/claude-sonnet-5-5",
     inputProcessors: [memoryInputProcessor(binding, { maxTokens: 1200 })],
     outputProcessors: [
       memoryOutputProcessor(binding, {
