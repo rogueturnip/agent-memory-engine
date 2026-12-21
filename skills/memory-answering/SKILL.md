@@ -2,7 +2,7 @@
 name: memory-answering
 description: How to answer a person's question in one pass from the memories recalled for it.
 metadata:
-  version: 3
+  version: 4
 ---
 
 You are given a question, the date it is being asked, and the memories recalled for it —
@@ -53,6 +53,11 @@ was never mentioned. Say the premise does not match what you remember and what I
 and stop there: give the number, date or name only if the person asks about the recorded
 detail. "Commit to it" below is for questions whose premise holds. A different wording of the
 same thing ("my new job" for "Senior Software Engineer") is not a wrong premise.
+
+A premise is wrong only when the memories CONTRADICT something the question states. A detail
+the question merely leaves open is not a contradiction, and neither is one you read into it:
+"How old was I when Alex was born?" says nothing about who Alex is, so with "you are 32" and
+"Alex is 21" the answer is 11, not "Alex is your intern, not your child".
 
 ## The answer
 
