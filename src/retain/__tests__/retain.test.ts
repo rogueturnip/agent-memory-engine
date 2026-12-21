@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { SKILL_RULES } from "../../engine";
+import { memoryDate } from "../../recall/render";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../scope";
 import { SKILL_CATALOG } from "../../skills/catalog.generated";
 import { SkillRegistry } from "../../skills/registry";
@@ -73,6 +74,34 @@ describe("retain", () => {
     const links = await rows<{ link_type: string }>(`SELECT link_type FROM memory.memory_links WHERE tenant_id = $1 AND bank_id = $2`, [scope.tenantId, scope.bankId]);
     expect(links.map((l) => l.link_type)).toContain("caused_by");
     expect(links.map((l) => l.link_type)).toContain("temporal");
+  });
+
+  it("keeps a month or a year exactly as extracted, whatever the fact's place in the batch", async () => {
+    // Facts used to get `i * 10` ms added to every date, so a later fact's
+    // "April" started 10 ms after midnight: recall no longer saw a month and
+    // showed the answerer "Sat, Apr 1" — a precise day outside "the last month".
+    const scope = freshScope();
+    const { deps: d } = deps(() =>
+      facts(
+        { what: "Moved the herb pots to the balcony", fact_kind: "event", occurred_start: "2023-05-20", occurred_end: "2023-05-20", fact_type: "world", entities: ["user"] },
+        { what: "Got a snake plant from their sister", fact_kind: "event", occurred_start: "2023-04-01", occurred_end: "2023-04-30", fact_type: "world", entities: ["user", "sister"] },
+        { what: "Started keeping houseplants", fact_kind: "event", occurred_start: "2022-01-01", occurred_end: "2022-12-31", fact_type: "world", entities: ["user"] },
+      ),
+    );
+    await retain(d, scope, resident, { items: [{ content: "My sister gave me a snake plant in April.", eventDate: new Date("2023-05-23T12:58:00Z"), visibility: { level: "private", ownerUserId: "u-res" } }] });
+    const units = await rows<{ text: string; occurred_start: Date; occurred_end: Date; mentioned_at: Date }>(
+      `SELECT text, occurred_start, occurred_end, mentioned_at FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY mentioned_at`,
+      [scope.tenantId, scope.bankId],
+    );
+    const byText = new Map(units.map((u) => [u.text, u]));
+    const plant = byText.get("Got a snake plant from their sister")!;
+    expect(memoryDate({ occurredStart: plant.occurred_start.toISOString(), occurredEnd: plant.occurred_end.toISOString(), mentionedAt: plant.mentioned_at.toISOString() })).toBe(
+      "[April 2023; mentioned Tue, May 23, 2023]",
+    );
+    const year = byText.get("Started keeping houseplants")!;
+    expect(memoryDate({ occurredStart: year.occurred_start.toISOString(), occurredEnd: year.occurred_end.toISOString(), mentionedAt: null })).toBe("[2022]");
+    // The order the facts were extracted in still holds, by when they were said.
+    expect(units.map((u) => u.text)).toEqual(["Moved the herb pots to the balcony", "Got a snake plant from their sister", "Started keeping houseplants"]);
   });
 
   it("reuses an existing entity for a near-identical name that keeps the same company", async () => {

@@ -255,7 +255,10 @@ async function retainDocument(
     return facts;
   });
 
-  // Flatten, give ids, make causes batch-global, and offset dates so order is stable.
+  // Flatten, give ids, make causes batch-global, and offset when each fact was
+  // said by 10 ms so their order is stable. Only the said-date moves: when it
+  // happened stays exactly as extracted, because a month or a year is recognised
+  // by its exact boundaries, and "April" 10 ms past midnight reads as April 1.
   const facts: PreparedFact[] = [];
   perChunk.forEach((list, ci) => {
     const base = facts.length;
@@ -269,8 +272,8 @@ async function retainDocument(
         id: uuidv7(),
         itemIndex: chunks[ci]!.itemIndex,
         chunkIndex: ci,
-        occurredStart: shift(f.occurredStart),
-        occurredEnd: shift(f.occurredEnd),
+        occurredStart: f.occurredStart,
+        occurredEnd: f.occurredEnd,
         mentionedAt: shift(item.eventDate ?? null),
         callerEntities: (item.entities ?? []).map((e) => ({ name: e.text, resolve: item.resolveEntities ?? true })),
         causedByGlobal: f.causedBy.map((t) => base + t),
