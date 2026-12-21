@@ -86,6 +86,22 @@ describe("every table is tenant-isolated", () => {
   });
 });
 
+describe("timestamps survive a JavaScript round trip", () => {
+  it("every timestamp column keeps milliseconds, the precision a JS Date holds (migration 7)", async () => {
+    // A microsecond column read into a Date and passed back as a bound loses its
+    // tail: on a real server, the newest fact then always reads as newer than a
+    // watermark that just recorded it.
+    const cols = await db.superuser<{ col: string; precision: number | null }>(
+      `SELECT table_name || '.' || column_name AS col, datetime_precision AS precision
+         FROM information_schema.columns
+        WHERE table_schema = 'memory' AND data_type LIKE 'timestamp%'
+          AND table_name IN (SELECT tablename FROM pg_tables WHERE schemaname = 'memory')`,
+    );
+    expect(cols.length).toBeGreaterThan(20);
+    expect(cols.filter((c) => c.precision !== 3).map((c) => c.col)).toEqual([]);
+  });
+});
+
 describe("nothing can step around the policies", () => {
   it("the engine role is not a superuser and cannot bypass RLS", async () => {
     expect(await db.superuser(`SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = 'memory_rls'`)).toEqual([{ rolsuper: false, rolbypassrls: false }]);
