@@ -55,6 +55,7 @@
     "skills:build": "bun scripts/build-skills.ts",
     "eval:longmemeval": "bun scripts/eval-longmemeval.ts",
     "eval:community": "bun scripts/eval-community.ts",
+    "eval:scenarios": "bun scripts/eval-scenarios.ts",
     "prepublishOnly": "bun run check"
   },
   "dependencies": {

@@ -525,7 +525,8 @@ memory, even with a valid id from B.
 This package checks itself against very different uses (`evals/scenarios`): a personal coach, a
 support desk, a software team, a household and a residents' association. Each runs the same checks.
 Every visibility level is used, every person recalls what they may know, nothing they may not see
-reaches the model, and a probe proves the leak check would catch a leak.
+reaches the model, and a probe proves the leak check would catch a leak. `bun run eval:scenarios` runs the
+same scenarios with real models: real extraction, embeddings and answers.
 
 ## Skills, not prompts
 
@@ -566,7 +567,8 @@ codes to your own responses; never match on the message text.
 ```sh
 bun install
 bun run check   # types, lint, every test, build, and a check of the built package
-bun run eval:longmemeval -- --variant oracle --sample 20   # needs AI_GATEWAY_API_KEY; costs cents
+bun run eval:scenarios                                   # every scenario with real models; needs AI_GATEWAY_API_KEY; cents
+bun run eval:longmemeval -- --variant oracle --sample 20   # the LongMemEval benchmark; needs AI_GATEWAY_API_KEY
 ```
 
 `spec/` describes the behaviour, and `skills/` holds the model procedures: after editing one, bump

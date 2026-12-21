@@ -41,6 +41,11 @@ describe.each(SCENARIOS.map((s) => [s.name, s] as const))("scenario: %s", (_name
     expect(s.questions.some((q) => q.mustNotSay.length > 0 && q.mustRecall.length === 0)).toBe(true);
   });
 
+  it("no question contains a phrase it forbids (an answer may repeat the question)", () => {
+    const echoes = s.questions.flatMap((q) => q.mustNotSay.filter((p) => q.question.toLowerCase().includes(p.toLowerCase())).map((p) => `${q.id}: ${p}`));
+    expect(echoes).toEqual([]);
+  });
+
   it.each(s.questions.map((q) => [q.id, q] as const))("%s: recalls what the asker may know, and nothing they may not", async (_id, q) => {
     const r = await askScenario(engine, scopeOf(s.name), s, q);
     expect({ missing: r.missing, leaks: r.leaks }).toEqual({ missing: [], leaks: [] });
