@@ -137,6 +137,8 @@ export const SKILL_RULES: readonly SkillRule[] = [
   { job: "reflector", skill: "answer-length-rewrite", mode: "conditional", when: (c) => c["phase"] === "rewrite" },
   { job: "reflector", skill: "reflect-structured-extraction", mode: "conditional", when: (c) => c["phase"] === "structured" },
   { job: "reflector", skill: "memory-answering", mode: "conditional", when: (c) => c["phase"] === "answer" },
+  // One-pass answering has no skill tool to load it on demand, so it reads the time rules up front (about 650 tokens).
+  { job: "reflector", skill: "temporal-questions", mode: "conditional", when: (c) => c["phase"] === "answer" },
   // On demand: offered to the reflect loop through Mastra's skill tools; the agent loads one when a question needs it.
   { job: "reflector", skill: "temporal-questions", mode: "on-demand" },
   { job: "reflector", skill: "conflicting-memories", mode: "on-demand" },

@@ -2,7 +2,7 @@
 name: temporal-questions
 description: Load for questions about time — how long ago, since when, before or after, in what order, what was true as of a date, or how many times something happened in a period.
 metadata:
-  version: 2
+  version: 3
 ---
 
 ## Anchor on the asking date
@@ -22,6 +22,10 @@ Each memory starts with its dates in brackets:
 
 A date inside the text names something else: "read the March 15 issue" on `[Mon, Mar 20, 2023]`
 was read on March 20, not on the issue's date.
+
+"On March 20 the user said they read it" dates the reading to March 20: a memory that reports
+what the person did on a date dates the doing, unless it says it happened earlier ("had read it
+last week"). Answer "12 days ago", not "at least 12 days ago".
 
 A month or year that overlaps the period asked about counts as inside it. "Got it from my
 sister in April" is in "the last month" asked on May 28, since April 28–30 is in that month;
