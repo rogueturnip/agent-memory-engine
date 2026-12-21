@@ -4,6 +4,8 @@
 
 - Recall results give each observation a `proofCount`: how many memories back it.
 - Reflect results say `abstained` when the answer is that memory does not hold it.
+- Temporal recall scores a fact by its distance to the asked period, not to its midpoint: anything inside it,
+  or a range overlapping it, is on time.
 - Retain keeps a fact's month or year exact. A later fact in a batch used to read "April" as April 1.
 - Answering skills: a question built on a wrong premise is not answered; how to read a memory's dates.
 - The package check fails if anything shipped reads `process.env` or holds a credential.

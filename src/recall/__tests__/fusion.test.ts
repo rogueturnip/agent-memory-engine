@@ -289,11 +289,41 @@ describe("arms: pure parts", () => {
     mentionedAt: null,
   });
 
-  it("proximity: 1 at the midpoint, 0 at the edges, null without a date", () => {
+  const at = (iso: string) => ({ ...row("m", 1, null), occurredStart: new Date(iso) });
+  const span = (from: string, to: string) => ({ ...row("m", 1, null), occurredStart: new Date(from), occurredEnd: new Date(to) });
+
+  // Measured from the window's midpoint, a fact on its edge scored 0: asked about "last
+  // month", something from 29 days ago was treated as off-topic. Anything inside the
+  // window is on time; outside, it decays over half the window from the nearest edge.
+  it("proximity: 1 anywhere inside the window, its edges included", () => {
+    expect(proximity(at("2026-10-05T00:00:00Z"), w)).toBe(1);
+    expect(proximity(at("2026-10-01T00:00:00Z"), w)).toBe(1);
+    expect(proximity(at("2026-10-09T00:00:00Z"), w)).toBe(1);
+    expect(proximity({ ...row("m", 1, null), mentionedAt: new Date("2026-10-03T00:00:00Z") }, w)).toBe(1);
+  });
+
+  it("proximity: outside, decays from the nearest edge to 0 at half the window away", () => {
+    // The window is 8 days, so the scale is 4.
+    expect(proximity(at("2026-10-11T00:00:00Z"), w)).toBeCloseTo(0.5, 12);
+    expect(proximity(at("2026-09-29T00:00:00Z"), w)).toBeCloseTo(0.5, 12);
+    expect(proximity(at("2026-10-13T00:00:00Z"), w)).toBe(0);
+    expect(proximity(at("2026-12-01T00:00:00Z"), w)).toBe(0);
+  });
+
+  it("proximity: a range that overlaps the window is on time; one outside counts from its nearer end", () => {
+    // "In Lisbon all of September" ran into the window: its midpoint is far, its end is not.
+    expect(proximity(span("2026-09-01T00:00:00Z", "2026-10-02T00:00:00Z"), w)).toBe(1);
+    // A month-level date that contains the whole window.
+    expect(proximity(span("2026-10-01T00:00:00Z", "2026-10-31T23:59:59.999Z"), w)).toBe(1);
+    // Ends 2 days before the window: half the scale away.
+    expect(proximity(span("2026-09-01T00:00:00Z", "2026-09-29T00:00:00Z"), w)).toBeCloseTo(0.5, 12);
+  });
+
+  it("proximity: null without a date; a zero-length window is on time only at its own instant", () => {
     expect(proximity(row("m", 1, null), w)).toBeNull();
-    expect(proximity({ ...row("m", 1, null), occurredStart: new Date("2026-10-05T00:00:00Z") }, w)).toBe(1);
-    expect(proximity({ ...row("m", 1, null), occurredStart: new Date("2026-10-01T00:00:00Z") }, w)).toBe(0);
-    expect(proximity({ ...row("m", 1, null), mentionedAt: new Date("2026-10-03T00:00:00Z") }, w)).toBeCloseTo(0.5, 12);
+    const instant = { start: new Date("2026-10-05T00:00:00Z"), end: new Date("2026-10-05T00:00:00Z") };
+    expect(proximity(at("2026-10-05T00:00:00Z"), instant)).toBe(1);
+    expect(proximity(at("2026-10-05T00:00:01Z"), instant)).toBe(0);
   });
 
   it("entry points spread round-robin across 8 buckets", () => {

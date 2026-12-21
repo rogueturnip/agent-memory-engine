@@ -5,7 +5,7 @@ import { uuidv7 } from "../../ids";
 import { SYSTEM, visibilityColumns, type MemoryScope, type Viewer, type Visibility } from "../../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../testing";
 import { countTokens } from "../../tokens";
-import { capQueryTerms, runGraphArm, runSemanticAndBm25, runTemporalArm, tokenizeQuery, vectorLiteral, type ArmFilters } from "../arms";
+import { capQueryTerms, runGraphArm, runSemanticAndBm25, runTemporalArm, tokenizeQuery, vectorLiteral, type ArmFilters, type TemporalRow } from "../arms";
 import { recall, type RecallDeps } from "../index";
 import type { RecallRequest, RecallSettings, Reranker } from "../types";
 
@@ -454,11 +454,16 @@ describe("visibility: no arm ever returns a row the viewer may not see", () => {
       withScope(db.pool, A("temporal"), v, (tx) =>
         runTemporalArm(tx, A("temporal"), { types: ["world"], embedding: vectorLiteral(Q), window, filters: noFilters, budget: 50 }),
       );
-    const b = (await arm(board)).sort((x, y) => y.temporalScore - x.temporalScore);
+    // The entry point sits on the window's first instant, so it is on time (1); the
+    // ranking under test is among the rows spreading reached from it.
+    const spread = (rows: TemporalRow[]) => rows.filter((x) => x.id !== temporal.e1).sort((x, y) => y.temporalScore - x.temporalScore);
+    const all = await arm(board);
+    expect(all.find((x) => x.id === temporal.e1)!.temporalScore).toBe(1);
+    const b = spread(all);
     expect(b[0]!.id).toBe(temporal.th);
     expect(b[0]!.temporalScore).toBeCloseTo(0.7, 10); // 1.0 × 1.0 × 1.0 × 0.7
     expect(b.map((r) => r.id)).not.toContain(temporal.tp);
-    expect((await arm(neighbour)).sort((x, y) => y.temporalScore - x.temporalScore)[0]!.id).toBe(temporal.tp);
+    expect(spread(await arm(neighbour))[0]!.id).toBe(temporal.tp);
     const r = await arm(resident);
     expect(r.map((x) => x.id).sort()).toEqual([temporal.e1, temporal.tv].sort());
     expect(r.find((x) => x.id === temporal.tv)!.temporalScore).toBeCloseTo(0.35, 10); // 0.5 × 0.7
