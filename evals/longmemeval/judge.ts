@@ -59,3 +59,31 @@ export function judgePrompt(task: QuestionType, question: string, answer: string
 export function judgeLabel(reply: string): boolean {
   return reply.trim().toLowerCase().includes("yes");
 }
+
+/** What the judge is called with: one LongMemEval prompt in, the model's raw reply out. */
+export type JudgeCall = (prompt: string) => Promise<{ text: string; usage: { inputTokens: number; outputTokens: number } }>;
+
+/** How many verdicts a vote takes. */
+export const JUDGE_VOTES = 3;
+
+/**
+ * The majority of three verdicts on one answer. One call is not steady even at
+ * temperature 0: gpt-6.2-sol split "no / no / yes" on the same answer to
+ * gpt4_7fce9456, so a single verdict made run-to-run noise look like a
+ * change. It stops once two agree, so an answer the judge is sure of costs two
+ * calls, not three. Departs from the reference's single call, and reports say so.
+ */
+export async function judgeByVote(judge: JudgeCall, prompt: string): Promise<{ correct: boolean; replies: string[]; usage: { inputTokens: number; outputTokens: number } }> {
+  const replies: string[] = [];
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const need = Math.floor(JUDGE_VOTES / 2) + 1;
+  let yes = 0;
+  while (yes < need && replies.length - yes < need) {
+    const r = await judge(prompt);
+    replies.push(r.text);
+    usage.inputTokens += r.usage.inputTokens;
+    usage.outputTokens += r.usage.outputTokens;
+    if (judgeLabel(r.text)) yes++;
+  }
+  return { correct: yes >= need, replies, usage };
+}

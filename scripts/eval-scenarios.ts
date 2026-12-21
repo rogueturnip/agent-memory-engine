@@ -25,7 +25,7 @@ import { activationText } from "../src/skills/registry";
 import { createTestDatabase } from "../src/testing";
 import { SCENARIOS } from "../evals/scenarios/index";
 import { ingestScenario } from "../evals/scenarios/run";
-import { JUDGE_MODEL, JUDGE_SETTINGS, judgeLabel, judgePrompt } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL, JUDGE_SETTINGS, judgeByVote, judgePrompt } from "../evals/longmemeval/judge";
 
 const HAIKU = "vercel/anthropic/claude-haiku-5.5";
 const found = (text: string, phrases: readonly string[]) => phrases.filter((p) => text.toLowerCase().includes(p.toLowerCase()));
@@ -88,12 +88,12 @@ async function main() {
       if (correct && (q.judge || found(answer, q.mustRecall).length < q.mustRecall.length)) {
         // LongMemEval's own judge prompt and settings, so both evals grade alike.
         const expected = [...q.mustRecall, ...(q.judge ? [q.judge] : [])].join("; ");
-        verdict = (
-          await judge.generate(judgePrompt("multi-session", q.question, expected, answer, false), {
-            modelSettings: { temperature: JUDGE_SETTINGS.temperature, maxOutputTokens: JUDGE_SETTINGS.maxTokens },
-          })
-        ).text;
-        correct = judgeLabel(verdict);
+        const vote = await judgeByVote(async (prompt) => {
+          const r = await judge.generate(prompt, { modelSettings: { temperature: JUDGE_SETTINGS.temperature, maxOutputTokens: JUDGE_SETTINGS.maxTokens } });
+          return { text: r.text, usage: { inputTokens: r.usage.inputTokens ?? 0, outputTokens: r.usage.outputTokens ?? 0 } };
+        }, judgePrompt("multi-session", q.question, expected, answer, false));
+        verdict = vote.replies.join(" / ");
+        correct = vote.correct;
       }
       const row = { scenario: s.name, id: q.id, asker: q.asker, recalled: memories.length, leaks, answerLeaks, correct, answer, verdict };
       rows.push(row);

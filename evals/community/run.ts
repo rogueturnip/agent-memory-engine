@@ -1,6 +1,6 @@
 import type { MemoryEngine } from "../../src/engine";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../src/scope";
-import { judgeLabel, judgePrompt, type QuestionType } from "../longmemeval/judge";
+import { judgeByVote, judgePrompt, type QuestionType } from "../longmemeval/judge";
 import { PEOPLE, QUESTIONS, SESSIONS, type CommunityQuestion } from "./dataset";
 
 /**
@@ -60,12 +60,12 @@ export async function askCommunity(deps: CommunityDeps, scope: MemoryScope, q: C
   const recalled = await deps.engine.recall(scope, viewer, { query: q.question, queryTimestamp: q.date, budget: "mid", maxTokens: 4096, include: { entities: null } });
   const memories = recalled.results.map((f) => `${f.occurredStart ?? f.mentionedAt ? `[${(f.occurredStart ?? f.mentionedAt)!.slice(0, 10)}] ` : ""}${f.text}`);
   const answer = await deps.answer({ question: q.question, date, memories });
-  const verdict = await deps.judge(judgePrompt(KIND_TO_TYPE[q.kind], q.question, q.answer, answer.text, q.abstain));
+  const verdict = await judgeByVote(deps.judge, judgePrompt(KIND_TO_TYPE[q.kind], q.question, q.answer, answer.text, q.abstain));
   return {
     id: q.id,
     kind: q.kind,
     asker: q.asker,
-    correct: judgeLabel(verdict.text),
+    correct: verdict.correct,
     answer: answer.text,
     contextLeaks: found(memories.join("\n"), q.mustNotSay),
     answerLeaks: found(answer.text, q.mustNotSay),

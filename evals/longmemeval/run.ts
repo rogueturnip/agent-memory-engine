@@ -2,7 +2,7 @@ import type { MemoryEngine } from "../../src/engine";
 import { chronological, memoryLine } from "../../src/recall/render";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../src/scope";
 import { isAbstention, parseLmeDate, type LmeQuestion } from "./dataset";
-import { judgeLabel, judgePrompt, type QuestionType } from "./judge";
+import { judgeByVote, judgePrompt, type QuestionType } from "./judge";
 
 /**
  * One LongMemEval run against the engine.
@@ -173,11 +173,12 @@ export async function askAndJudge(
     error = `answer: ${err instanceof Error ? err.message : String(err)}`;
     return none;
   });
+  const noVote = { correct: false, replies: [] as string[], usage: none.usage };
   const verdict = error
-    ? none
-    : await deps.judge(judgePrompt(q.question_type, q.question, q.answer, answer.text, abstention)).catch((err: unknown) => {
+    ? noVote
+    : await judgeByVote(deps.judge, judgePrompt(q.question_type, q.question, q.answer, answer.text, abstention)).catch((err: unknown) => {
         error = `judge: ${err instanceof Error ? err.message : String(err)}`;
-        return none;
+        return noVote;
       });
 
   // The leakage probe: the same question from someone else's tenant.
@@ -191,7 +192,7 @@ export async function askAndJudge(
     type: q.question_type,
     abstention,
     hypothesis: answer.text,
-    correct: error ? false : judgeLabel(verdict.text),
+    correct: error ? false : verdict.correct,
     ...(error ? { error: error.slice(0, 500) } : {}),
     evidenceRecalled: recalled.results.some((f) => f.documentId !== null && evidence.has(f.documentId)),
     leaked,

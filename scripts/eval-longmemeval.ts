@@ -35,7 +35,7 @@ import { createTestDatabase } from "../src/testing";
 import type { SqlPool } from "../src/db";
 import { renderAll } from "../src/migrations";
 import { DATASET_URL, VARIANTS, heldOutSample, loadQuestions, type Variant } from "../evals/longmemeval/dataset";
-import { JUDGE_MODEL, JUDGE_REFERENCE, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL, JUDGE_REFERENCE, JUDGE_SETTINGS, JUDGE_VOTES } from "../evals/longmemeval/judge";
 import { runSet, summarize, type QuestionResult, type Summary, type Usage } from "../evals/longmemeval/run";
 
 const DIMENSIONS = 1536;
@@ -283,7 +283,8 @@ function report(meta: Meta, s: Summary): string {
     .sort()
     .map(([t, v]) => `| ${t} | ${v.n} | ${v.accuracy ?? "—"}% |`);
   const deviation =
-    meta.models.judge.endsWith(JUDGE_REFERENCE.model) ? "" : `\n> **Judge differs from LongMemEval's reference (${JUDGE_REFERENCE.model}); this score is not directly comparable with published ones.**\n`;
+    (meta.models.judge.endsWith(JUDGE_REFERENCE.model) ? "" : `\n> **Judge differs from LongMemEval's reference (${JUDGE_REFERENCE.model}); this score is not directly comparable with published ones.**\n`) +
+    `\n> Each answer is the majority of ${JUDGE_VOTES} judge verdicts (the reference takes one).\n`;
   return `# LongMemEval — ${meta.variant}, ${meta.sample} questions
 ${deviation}
 Judge: \`${meta.models.judge}\`, temperature ${JUDGE_SETTINGS.temperature}, max ${JUDGE_SETTINGS.maxTokens} output tokens, LongMemEval's judge prompts.${s.errors ? ` **${s.errors} question(s) errored and are scored wrong.**` : ""}
