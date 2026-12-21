@@ -17,6 +17,6 @@
     "outDir": "./dist",
     "types": ["node"]
   },
-  "include": ["src", "evals", "scripts", "*.config.ts"],
+  "include": ["src", "evals", "scripts", "*.config.ts", "test-support"],
   "exclude": ["node_modules", "dist"]
 }

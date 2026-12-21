@@ -122,6 +122,28 @@ describe("full refresh", () => {
     expect((await engine.mentalModels.get(scope, board, "gym"))!.isStale).toBe(true);
   });
 
+  it("a delta refresh with nothing new edits nothing when the database keeps microseconds (a real server does)", async () => {
+    // Regression: the watermark went through a JS Date (milliseconds), so on a real
+    // Postgres the newest fact always read as newer than it. Every delta refresh then
+    // re-sent it to the editor as "new", and a page sharing its bank with newer
+    // out-of-scope facts never stopped being stale.
+    const scope = fresh();
+    await setup(scope);
+    await remember(scope, ["The gym opens at 6am."]);
+    await drain();
+    // The newest fact, written a moment ago at a microsecond a JS Date cannot hold.
+    await db.superuser(
+      `UPDATE memory.memory_units SET updated_at = date_trunc('milliseconds', clock_timestamp()) - interval '1 second' + interval '456 microseconds' WHERE tenant_id = $1`,
+      [scope.tenantId],
+    );
+    await engine.mentalModels.create(scope, board, { id: "gym", name: "Gym", sourceQuery: "When is the gym open?", trigger: { mode: "delta" } });
+    await drain();
+    editor.calls.length = 0;
+    await engine.mentalModels.refresh(scope, board, "gym");
+    await drain();
+    expect(editor.calls).toHaveLength(0);
+  });
+
   it("a page tagged with a label no memory carries skips reflect entirely (no sources) and preserves itself", async () => {
     const scope = fresh();
     await setup(scope);
