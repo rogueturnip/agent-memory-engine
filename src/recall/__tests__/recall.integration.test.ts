@@ -281,6 +281,16 @@ describe("each arm finds what it should", () => {
     expect(ids(r)).toContain(obs.o2);
     expect(r.results.find((x) => x.id === obs.o2)!.scores.semantic).toBeNull();
   });
+
+  it("an observation says how many memories back it; a plain fact carries no count", async () => {
+    const r = await recall(deps(), A("obs"), resident, { query: "mower maintenance", types: ["observation", "world"] });
+    const byId = new Map(r.results.map((x) => [x.id, x]));
+    expect(byId.get(obs.o1!)!.proofCount).toBe(3);
+    expect(byId.get(obs.o2!)!.proofCount).toBe(1);
+    const fact = r.results.find((x) => x.type === "world");
+    expect(fact, "the query found no plain fact to compare with").toBeDefined();
+    expect(fact!.proofCount).toBeUndefined();
+  });
 });
 
 describe("fusion and reranking", () => {

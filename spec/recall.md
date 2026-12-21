@@ -448,6 +448,9 @@ All token counts use `o200k_base`.
 ## 13. Response
 Each result carries:
 - id, text, type, entities, context, the three dates, document_id, chunk_id, tags, metadata;
+- `proof_count` on observations only: how many memories back it (stored `proof_count`, 1 when unset). It is
+  not rendered into the text an answering model reads: a count of supporting memories is not a count of
+  occurrences;
 - `source_fact_ids` when source facts were included;
 - `scores {final, reranker, semantic, keyword}`.
 

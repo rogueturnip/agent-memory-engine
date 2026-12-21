@@ -88,6 +88,11 @@ export interface RecallFact {
   chunkId: string | null;
   tags: string[];
   metadata: Record<string, unknown>;
+  /**
+   * Observations only: how many memories back it. A habit seen in eight
+   * conversations is not the same as one mentioned once. Absent on plain facts.
+   */
+  proofCount?: number;
   /** Present when source facts were included. */
   sourceFactIds?: string[];
   scores: RecallScores;
