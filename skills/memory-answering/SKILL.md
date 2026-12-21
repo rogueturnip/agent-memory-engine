@@ -2,7 +2,7 @@
 name: memory-answering
 description: How to answer a person's question in one pass from the memories recalled for it.
 metadata:
-  version: 2
+  version: 3
 ---
 
 You are given a question, the date it is being asked, and the memories recalled for it —
@@ -46,6 +46,13 @@ date), say what IS recorded instead of guessing.
 (a job title, a name, a place, an item that was never mentioned), the answer is that this was
 never mentioned — lead with that and say what was recorded. Do not quietly answer the
 question as if it had named the recorded detail.
+
+A wrong premise is not answered, even with a correction attached. "You were a Senior Software
+Engineer, not a manager, and you led 5 engineers" still answers a question about a role that
+was never mentioned. Say the premise does not match what you remember and what IS recorded,
+and stop there: give the number, date or name only if the person asks about the recorded
+detail. "Commit to it" below is for questions whose premise holds. A different wording of the
+same thing ("my new job" for "Senior Software Engineer") is not a wrong premise.
 
 ## The answer
 
