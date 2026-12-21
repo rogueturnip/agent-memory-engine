@@ -19,15 +19,23 @@ export type QuestionType =
   | "temporal-reasoning"
   | "knowledge-update";
 
+/** The judge LongMemEval's paper used: named in reports, so a score's comparability is stated, never run. */
 export const JUDGE_REFERENCE = { model: "gpt-4o-2024-08-06", temperature: 0, maxTokens: 10 } as const;
 
 /**
- * What we actually send. The reference's 10-token cap is below what the
- * current OpenAI API accepts (minimum 16 — the gateway rejects 10). The cap
- * only bounds a "yes"/"no" reply and the label only looks for "yes", so 16
- * cannot change a verdict; the report still states the difference.
+ * The judge every eval runs (a gateway model id). GPT-4o is old and on its way
+ * out, so a current model grades with LongMemEval's own prompts. Chosen on
+ * 2026-12-21 against answers with known verdicts: gpt-6.2-sol was right 10/10
+ * at about 1 s and $0.0004 a verdict; gpt-6-luna, cheaper, was right 9/10 and
+ * slower, and a wrong verdict costs more than the difference.
  */
-export const JUDGE_SETTINGS = { temperature: 0, maxTokens: 16 } as const;
+export const JUDGE_MODEL = "openai/gpt-6.2-sol";
+
+/**
+ * What we send. A reasoning model spends output tokens thinking before its
+ * "yes"/"no", so the cap leaves room for that; the label only looks for "yes".
+ */
+export const JUDGE_SETTINGS = { temperature: 0, maxTokens: 1024 } as const;
 
 export function judgePrompt(task: QuestionType, question: string, answer: string, response: string, abstention: boolean): string {
   if (abstention) {

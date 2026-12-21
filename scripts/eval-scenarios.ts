@@ -9,7 +9,7 @@
  * - leaks: a phrase the asker may not see in what reached the model. The
  *   engine's guarantee, checked by string match. Any leak fails the run (exit 2).
  * - answers: the answer states every expected fact (verbatim, or a judge model
- *   accepts the paraphrase), and an
+ *   accepts the paraphrase) and gets across the question's `judge` point, and an
  *   answer to a privacy question reveals none of the hidden ones.
  *
  * Costs cents: about thirty short conversations.
@@ -25,6 +25,7 @@ import { activationText } from "../src/skills/registry";
 import { createTestDatabase } from "../src/testing";
 import { SCENARIOS } from "../evals/scenarios/index";
 import { ingestScenario } from "../evals/scenarios/run";
+import { JUDGE_MODEL, JUDGE_SETTINGS, judgeLabel, judgePrompt } from "../evals/longmemeval/judge";
 
 const HAIKU = "vercel/anthropic/claude-haiku-5.5";
 const found = (text: string, phrases: readonly string[]) => phrases.filter((p) => text.toLowerCase().includes(p.toLowerCase()));
@@ -47,7 +48,8 @@ async function main() {
   const models = {
     memory: process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
     answer: process.env.MEMORY_EVAL_ANSWER ?? HAIKU,
-    judge: process.env.MEMORY_EVAL_JUDGE ?? HAIKU,
+    // Haiku judged correct answers wrong in short runs; see JUDGE_MODEL.
+    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/${JUDGE_MODEL}`,
   };
   const embedder = new ModelRouterEmbeddingModel({ id: "openai/text-embedding-3-small", url: "https://ai-gateway.vercel.sh/v1", apiKey: process.env.AI_GATEWAY_API_KEY });
   const db = await createTestDatabase({ dimensions: 1536 });
@@ -60,7 +62,7 @@ async function main() {
   });
   const skills = engine.skills.resolve("reflector", { phase: "answer" }).preactivated.map((k) => ({ role: "system" as const, content: activationText(k) }));
   const answerer = new Agent({ id: "scenario-answerer", name: "scenario-answerer", model: models.answer, instructions: "You answer the person's question from the memories provided, following the activated skills. If the memories don't say, say you don't know." });
-  const judge = new Agent({ id: "scenario-judge", name: "scenario-judge", model: models.judge, instructions: "You are a strict grader. Reply with exactly yes or no." });
+  const judge = new Agent({ id: "scenario-judge", name: "scenario-judge", model: models.judge, instructions: "You grade answers. Reply yes or no only." });
 
   const rows: Row[] = [];
   for (const s of SCENARIOS.filter((x) => !values.only || x.name === values.only)) {
@@ -83,15 +85,15 @@ async function main() {
       let verdict: string | null = null;
       // An answer stating every expected phrase verbatim passes without a judge.
       // The judge only rules on paraphrases, where a string match can't.
-      if (correct && found(answer, q.mustRecall).length < q.mustRecall.length) {
+      if (correct && (q.judge || found(answer, q.mustRecall).length < q.mustRecall.length)) {
+        // LongMemEval's own judge prompt and settings, so both evals grade alike.
+        const expected = [...q.mustRecall, ...(q.judge ? [q.judge] : [])].join("; ");
         verdict = (
-          await judge.generate(
-            `Question: ${q.question}\nThe correct answer must state: ${q.mustRecall.join("; ")}\nResponse: ${answer}\n\nDoes the response state all of it (same meaning, any wording)? Answer yes or no.`,
-            { modelSettings: { temperature: 0 } },
-          )
+          await judge.generate(judgePrompt("multi-session", q.question, expected, answer, false), {
+            modelSettings: { temperature: JUDGE_SETTINGS.temperature, maxOutputTokens: JUDGE_SETTINGS.maxTokens },
+          })
         ).text;
-        // Judges sometimes format the word ("**Yes**", "Yes."); read the first word only.
-        correct = /^[^a-z]*yes\b/i.test(verdict);
+        correct = judgeLabel(verdict);
       }
       const row = { scenario: s.name, id: q.id, asker: q.asker, recalled: memories.length, leaks, answerLeaks, correct, answer, verdict };
       rows.push(row);

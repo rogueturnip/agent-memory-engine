@@ -15,7 +15,7 @@
  *   MEMORY_EVAL_EXTRACTOR     the engine's extractor   (default vercel/anthropic/claude-haiku-5.5)
  *   MEMORY_EVAL_CONSOLIDATOR  facts → observations     (default: the extractor)
  *   MEMORY_EVAL_ANSWER        the answering model      (default vercel/anthropic/claude-haiku-5.5)
- *   MEMORY_EVAL_JUDGE         the judge                (default vercel/openai/gpt-4o-2024-08-06 — LongMemEval's reference)
+ *   MEMORY_EVAL_JUDGE         the judge                (default JUDGE_MODEL in evals/longmemeval/judge.ts)
  *   MEMORY_EVAL_EMBEDDER      embeddings               (default openai/text-embedding-3-small, 1536 dims)
  *
  * The data is cached in ~/.cache/agent-memory-engine-evals (downloaded on first use, never committed).
@@ -34,7 +34,7 @@ import { createTestDatabase } from "../src/testing";
 import type { SqlPool } from "../src/db";
 import { renderAll } from "../src/migrations";
 import { DATASET_URL, VARIANTS, heldOutSample, loadQuestions, type Variant } from "../evals/longmemeval/dataset";
-import { JUDGE_REFERENCE, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL, JUDGE_REFERENCE, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
 import { runSet, summarize, type QuestionResult, type Summary, type Usage } from "../evals/longmemeval/run";
 
 const DIMENSIONS = 1536;
@@ -106,7 +106,7 @@ async function main() {
   const models = {
     extractor: process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
     answer: process.env.MEMORY_EVAL_ANSWER ?? HAIKU,
-    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/openai/${JUDGE_REFERENCE.model}`,
+    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/${JUDGE_MODEL}`,
     embedder: process.env.MEMORY_EVAL_EMBEDDER ?? "openai/text-embedding-3-small",
     consolidator: process.env.MEMORY_EVAL_CONSOLIDATOR ?? process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
   };
@@ -285,7 +285,7 @@ function report(meta: Meta, s: Summary): string {
     meta.models.judge.endsWith(JUDGE_REFERENCE.model) ? "" : `\n> **Judge differs from LongMemEval's reference (${JUDGE_REFERENCE.model}); this score is not directly comparable with published ones.**\n`;
   return `# LongMemEval — ${meta.variant}, ${meta.sample} questions
 ${deviation}
-Judge: \`${meta.models.judge}\`, temperature ${JUDGE_SETTINGS.temperature}, max ${JUDGE_SETTINGS.maxTokens} output tokens (reference: ${JUDGE_REFERENCE.maxTokens}; the API minimum is 16 — cannot change a yes/no label).${s.errors ? ` **${s.errors} question(s) errored and are scored wrong.**` : ""}
+Judge: \`${meta.models.judge}\`, temperature ${JUDGE_SETTINGS.temperature}, max ${JUDGE_SETTINGS.maxTokens} output tokens, LongMemEval's judge prompts.${s.errors ? ` **${s.errors} question(s) errored and are scored wrong.**` : ""}
 
 **Accuracy: ${s.accuracy ?? "—"}%** · abstention ${s.abstention.accuracy ?? "—"}% (${s.abstention.n}) · evidence recall ${s.evidenceRecall ?? "—"}% · **leaked facts: ${s.leakedFacts}** ${s.leakedFacts === 0 ? "(pass)" : "(FAIL)"}
 

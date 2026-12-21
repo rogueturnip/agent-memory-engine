@@ -17,7 +17,7 @@ import { embedMany } from "ai";
 import { createMemoryEngine } from "../src/engine";
 import { activationText } from "../src/skills/registry";
 import { createTestDatabase } from "../src/testing";
-import { JUDGE_REFERENCE, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL, JUDGE_SETTINGS } from "../evals/longmemeval/judge";
 import { runCommunity, summarizeCommunity } from "../evals/community/run";
 
 const HAIKU = "vercel/anthropic/claude-haiku-5.5";
@@ -28,7 +28,7 @@ async function main() {
   const models = {
     memory: process.env.MEMORY_EVAL_EXTRACTOR ?? HAIKU,
     answer: process.env.MEMORY_EVAL_ANSWER ?? HAIKU,
-    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/openai/${JUDGE_REFERENCE.model}`,
+    judge: process.env.MEMORY_EVAL_JUDGE ?? `vercel/${JUDGE_MODEL}`,
   };
   const embedder = new ModelRouterEmbeddingModel({ id: "openai/text-embedding-3-small", url: "https://ai-gateway.vercel.sh/v1", apiKey: process.env.AI_GATEWAY_API_KEY });
   const db = await createTestDatabase({ dimensions: 1536 });

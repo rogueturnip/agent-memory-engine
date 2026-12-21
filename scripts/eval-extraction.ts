@@ -25,7 +25,7 @@ import { createTestDatabase } from "../src/testing";
 import { SYSTEM } from "../src/scope";
 import { VARIANTS, loadQuestions, parseLmeDate, sampleFromSpec } from "../evals/longmemeval/dataset";
 import { evidenceTurns, findFact } from "../evals/longmemeval/fact-judge";
-import { JUDGE_REFERENCE } from "../evals/longmemeval/judge";
+import { JUDGE_MODEL } from "../evals/longmemeval/judge";
 
 const HAIKU = "vercel/anthropic/claude-haiku-5.5";
 
@@ -52,7 +52,7 @@ async function main() {
     config: { enableAutoConsolidation: false },
     embed: async (texts) => (texts.length ? (await embedMany({ model: embedder, values: texts })).embeddings : []),
   });
-  const judge = new Agent({ id: "extraction-judge", name: "extraction-judge", model: `vercel/openai/${JUDGE_REFERENCE.model}`, instructions: "You are a strict grader." });
+  const judge = new Agent({ id: "extraction-judge", name: "extraction-judge", model: `vercel/${JUDGE_MODEL}`, instructions: "You are a strict grader." });
 
   const rows: { questionId: string; turn: string; kept: boolean; match: string | null; facts: string[] }[] = [];
   const queue = [...questions];
