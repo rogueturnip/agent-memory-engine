@@ -1,6 +1,7 @@
 name: Release
 
-# Publishes to npm when a version tag is pushed: git tag v0.1.0 && git push origin v0.1.0
+# Publishes to npm when a version tag is pushed: git tag v0.2.0 && git push origin v0.2.0
+# (v0.1.0 was published by hand once, so the package existed to trust this workflow.)
 on:
   push:
     tags: ["v*"]
@@ -25,6 +26,9 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: bun run check
       - run: bun run check:consumer
-      - run: npm publish --provenance --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # Trusted publishing: npm checks this workflow's OIDC identity, so no token is stored
+      # anywhere (package settings on npmjs.com → Trusted Publisher → GitHub Actions,
+      # rogueturnip/agent-memory-engine, release.yml). It needs npm 11.5.1 or later, newer
+      # than the one Node 22 ships with. Provenance comes with it.
+      - run: npm install -g npm@^11.5.1
+      - run: npm publish --access public
