@@ -49,7 +49,8 @@ describe("standalone", () => {
 });
 
 describe("a persisted test database", () => {
-  it("reopens from its directory with the schema and rows intact", async () => {
+  // `dataDir` is PGlite's on-disk folder; the server matrix has no such thing.
+  it.skipIf(Boolean(process.env.MEMORY_TEST_DATABASE_URL))("reopens from its directory with the schema and rows intact", async () => {
     const { mkdtempSync, rmSync } = await import("node:fs");
     const { tmpdir } = await import("node:os");
     const { join } = await import("node:path");

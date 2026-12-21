@@ -98,8 +98,8 @@ The migrations are a numbered list, `MIGRATIONS`, each `{ id, render(opts) }`:
 import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
 
 MIGRATIONS.map((m) => m.id);
-// ["0001_baseline", "0002_admin_overview", "0003_person_rights",
-//  "0004_consolidation", "0005_mental_model_cron", "0006_links_primary_key"]
+// ["0001_baseline", "0002_admin_overview", "0003_person_rights", "0004_consolidation",
+//  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps"]
 ```
 
 Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
@@ -567,6 +567,8 @@ codes to your own responses; never match on the message text.
 ```sh
 bun install
 bun run check   # types, lint, every test, build, and a check of the built package
+# the same tests on a real Postgres server (any version 15+ with pgvector):
+MEMORY_TEST_DATABASE_URL=postgres://postgres:postgres@localhost:5432/postgres bun run test
 bun run eval:scenarios                                   # every scenario with real models; needs AI_GATEWAY_API_KEY; cents
 bun run eval:longmemeval -- --variant oracle --sample 20   # the LongMemEval benchmark; needs AI_GATEWAY_API_KEY
 ```
