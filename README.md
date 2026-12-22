@@ -1,5 +1,7 @@
 # agent-memory-engine
 
+[![npm](https://img.shields.io/npm/v/@rogueturnip/agent-memory-engine)](https://www.npmjs.com/package/@rogueturnip/agent-memory-engine)
+
 Long-term memory for [Mastra](https://mastra.ai) agents, over Postgres, for services with many
 tenants.
 
