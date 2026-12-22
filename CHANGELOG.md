@@ -1,9 +1,15 @@
 # Changelog
 
+## 0.1.2
+
+- The first release from GitHub Actions: staged through npm trusted publishing, with provenance,
+  and published when a maintainer approves it with 2FA. No code changes.
+- README: how well it remembers, on LongMemEval; an npm badge.
+
 ## 0.1.1
 
-- Published from GitHub Actions through npm trusted publishing, with provenance. No code changes.
-- README: npm badge.
+Tagged, never published: the release workflow ran `npm publish`, and the trusted publisher
+allows only `npm stage publish`.
 
 ## 0.1.0
 

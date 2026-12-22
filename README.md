@@ -60,7 +60,7 @@ your request ─► your auth ─► scope + viewer ─► engine ─► SET LOC
 ## How well it remembers
 
 Measured on [LongMemEval](https://github.com/xiaowu0162/LongMemEval), the standard benchmark for
-long-term chat memory, with `bun run eval:longmemeval`. Release 0.1.1, LongMemEval's own judge
+long-term chat memory, with `bun run eval:longmemeval`. Release 0.1.2, LongMemEval's own judge
 prompts, 20 questions drawn fresh (never used while tuning), three runs:
 
 | Question type | Questions | Correct |
