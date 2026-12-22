@@ -22,19 +22,20 @@ describes the behaviour it reproduces.
 ## Contents
 
 1. [How it works](#how-it-works)
-2. [Requirements](#requirements)
-3. [Setting up the database](#setting-up-the-database)
-4. [Creating the engine](#creating-the-engine)
-5. [Background work](#background-work)
-6. [Using it with Mastra](#using-it-with-mastra)
-7. [Using it without the Mastra helpers](#using-it-without-the-mastra-helpers)
-8. [Multi-tenancy](#multi-tenancy)
-9. [People's rights: export and erase](#peoples-rights-export-and-erase)
-10. [Fixing what memory holds](#fixing-what-memory-holds)
-11. [Testing your integration](#testing-your-integration)
-12. [Skills, not prompts](#skills-not-prompts)
-13. [Troubleshooting](#troubleshooting)
-14. [Developing this package](#developing-this-package)
+2. [How well it remembers](#how-well-it-remembers)
+3. [Requirements](#requirements)
+4. [Setting up the database](#setting-up-the-database)
+5. [Creating the engine](#creating-the-engine)
+6. [Background work](#background-work)
+7. [Using it with Mastra](#using-it-with-mastra)
+8. [Using it without the Mastra helpers](#using-it-without-the-mastra-helpers)
+9. [Multi-tenancy](#multi-tenancy)
+10. [People's rights: export and erase](#peoples-rights-export-and-erase)
+11. [Fixing what memory holds](#fixing-what-memory-holds)
+12. [Testing your integration](#testing-your-integration)
+13. [Skills, not prompts](#skills-not-prompts)
+14. [Troubleshooting](#troubleshooting)
+15. [Developing this package](#developing-this-package)
 
 ## How it works
 
@@ -55,6 +56,43 @@ your request ─► your auth ─► scope + viewer ─► engine ─► SET LOC
                                                          set_config(tenant, viewer, local)
                                                          ─► Postgres RLS hides everything else
 ```
+
+## How well it remembers
+
+Measured on [LongMemEval](https://github.com/xiaowu0162/LongMemEval), the standard benchmark for
+long-term chat memory, with `bun run eval:longmemeval`. Release 0.1.1, LongMemEval's own judge
+prompts, 20 questions drawn fresh (never used while tuning), three runs:
+
+| Question type | Questions | Correct |
+|---|---|---|
+| Single session, what the user said | 4 | 100% |
+| Single session, what the assistant said | 2 | 100% |
+| Single session, the user's preferences | 1 | 100% |
+| Knowledge updates | 4 | 100% |
+| Temporal reasoning | 3 | 100% |
+| Across sessions | 6 | 78% |
+| **All** | **20** | **93%** (95, 95 and 90% by run) |
+
+- **No false answers to the unanswerable:** all 3 questions whose answer was never said were
+  answered "not recorded".
+- **Evidence recalled:** 100% of questions got the session holding their answer.
+- **No leaks:** 0 facts reached a probe asking from another tenant.
+- **Recall time:** 440 ms median, 640 ms at the 95th percentile, on an in-process Postgres
+  (PGlite).
+- **Cost per question:** about 6,100 input tokens to answer, at about $0.0006 a question on Haiku 5.5.
+
+Models: Claude Haiku 5.5 extracts, consolidates and answers. OpenAI `text-embedding-3-small`
+embeds. GPT-6.2 Sol judges, taking the majority of three verdicts.
+
+What these numbers are not:
+
+- **This is the oracle variant.** Each question comes with only the sessions that hold its
+  answer. The harder `s` variant buries those in about 50 unrelated sessions; most published
+  scores are on `s`, so this one is not directly comparable with them.
+- **The judge differs from the paper's.** The paper's GPT-4o is being retired, so the grade can
+  differ slightly from a published one even on the same answers.
+- **The sample is small.** 20 questions, three runs. Expect a few points either way on a larger
+  draw.
 
 ## Requirements
 
