@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1
+
+- Published from GitHub Actions through npm trusted publishing, with provenance. No code changes.
+- README: npm badge.
+
 ## 0.1.0
 
 First public release: retain, recall, reflect, consolidation, mental models and knowledge pages,
