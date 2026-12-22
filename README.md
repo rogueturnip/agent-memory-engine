@@ -94,6 +94,34 @@ What these numbers are not:
 - **The sample is small.** 20 questions, three runs. Expect a few points either way on a larger
   draw.
 
+### At scale
+
+`scripts/eval-scale.ts` stores synthetic facts with no model calls (`chunks` mode, a local
+1,536-dimension embedder), so it measures the engine and Postgres alone. Your embedding and
+extraction calls come on top. Numbers are from a laptop running Postgres 16.13 with pgvector
+0.8.2 in Docker, release 0.2.0.
+
+**One tenant, growing.** Each point takes 61 recalls (mid budget, 2,048 tokens) and one
+planted fact to find:
+
+| Facts | Recall median | Recall 95th | Storing, in bulk, to get there | Planted fact found |
+|---|---|---|---|---|
+| 1,001 | 28 ms | 66 ms | 110 facts/s | yes |
+| 5,001 | 57 ms | 116 ms | 132 facts/s | yes |
+| 10,001 | 76 ms | 139 ms | 80 facts/s | yes |
+| 25,001 | 148 ms | 229 ms | 71 facts/s | yes |
+
+**50 tenants side by side.** Each has 500 facts, stored next to the large tenant
+(50,051 facts in one database). There were 300 recalls, each for a planted fact belonging
+to its own tenant:
+
+- Found its own tenant's fact: **300/300**. Rows from any other tenant: **0**.
+- Recall median 23 ms, 95th 60 ms. Afterwards, the large tenant's recall was
+  154 ms median and 239 ms 95th: the other tenants did not slow it.
+- Bulk storing into new small tenants: 39 facts a second. A small tenant's neighbours sit in a
+  vector index shared by every tenant, so each link lookup walks further. A chat turn is one
+  document and stores in tens of milliseconds; this rate matters only for large imports.
+
 ## Requirements
 
 - **Node.js 22** or newer.
@@ -416,7 +444,8 @@ memory = createMemoryEngine({
 |---|---|
 | `memoryInputProcessor(binding, opts?)` | Before each turn, recalls what's relevant to the last user message and adds it as a fenced, read-only system block. |
 | `memoryOutputProcessor(binding, opts)` | After each turn, queues the exchange to be retained (`retainLater`), without delaying the reply. |
-| `memoryReflectTool(binding)` | A tool the agent can call for a careful, cited answer from memory ("has this happened before?"). |
+| `memoryReflectTool(binding)` | A tool the agent can call for a careful, sourced answer from memory ("has this happened before?"). Bind `language` to answer in a person's language; the model may ask for another when the person does. |
+| `loadConversation(mastraMemory, origins)` | Opens the Mastra thread a memory came from, or `null` once it is deleted. |
 
 ### Build the binding per request, from your auth
 
@@ -469,6 +498,51 @@ Mastra's own `Memory` keeps the **conversation thread**: the last messages and w
 engine keeps **long-term memory across threads**. Use both: Mastra Memory for "what did we just
 say", this engine for "what do I know about you". They don't share tables.
 
+When the agent runs on a Mastra thread (`agent.generate(text, { memory: { thread, resource } })`),
+`memoryOutputProcessor` records that thread on every memory it files. Recall hands it back, so you
+can open the whole conversation a memory came from, for as long as Mastra still has it:
+
+```ts
+import { loadConversation } from "@rogueturnip/agent-memory-engine/mastra";
+
+const { results } = await memory.recall(scope, viewer, { query: "Where is Ana moving?" });
+const conversation = await loadConversation(mastraMemory, results[0].origins);
+// { threadId, title, createdAt, messages } — or null: not a chat, the thread was
+// deleted, or it belongs to another resource.
+```
+
+The model never sees a thread id. It is told only that a memory came from a conversation, or the
+name of a document. Pass `recordThread: false` to the output processor to keep threads out of
+memory altogether.
+
+`src/__tests__/mastra-memory.test.ts` runs this against a real Mastra `Memory` on libSQL. It covers
+history in the same thread and memory in a new one, working memory switched on, opening a
+conversation, deleting a thread, and a second person who sees neither the thread nor the memory.
+
+### Engine vs. Mastra's own long-term memory
+
+Mastra has long-term memory of its own: semantic recall over past messages, working memory, and
+Observational Memory (OM), in which an Observer and a Reflector model compress older messages into
+dated notes. They solve a different problem, and the two run side by side (see above). Where they
+differ:
+
+| | This engine | Mastra memory (semantic recall, working memory, OM) |
+|---|---|---|
+| What it stores | Facts and observations taken from conversations, documents and events | Messages (semantic recall), one editable block (working memory), compressed notes (OM) |
+| Scope | Tenant + bank, across all of a person's threads | Thread or resource (OM's resource scope is deprecated) |
+| Isolation | Postgres row-level security, forced on every table | Up to the app's choice of `resourceId` |
+| Who may see what | Private, audience or tenant per memory; derived knowledge never widens it | Everyone on a thread sees its history |
+| Time | When it happened and when it was said, kept apart; newer statements supersede older ones and both stay ("Did I ever like Nike?" → yes, until June 2027) | OM dates its notes and drops superseded ones; working memory overwrites |
+| Where it came from | Each memory names its thread, document or external source | Semantic recall returns the messages; OM links to sources only in retrieval mode |
+| Erasure | Export and erase one person across a tenant | Delete threads and messages |
+| Cost while storing | One extraction call per turn (any model you choose) | OM runs its Observer and Reflector as the thread grows |
+| LongMemEval (published) | 93% on the oracle variant, 20 held-out questions (below) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
+
+Mastra's figures are its own (mastra.ai/research/observational-memory, February 2026), on the
+harder S variant, the full 500 questions and a different judge. This engine's are on the oracle
+variant and a small sample, so the two scores are **not comparable**. An S-variant run is still to
+come; the full 500 questions cost about $350–600 to store.
+
 ### Recalled memory is information, not instructions
 
 The recalled block tells the model that, and fences every fact. Still treat it like any retrieved
@@ -510,6 +584,7 @@ await memory.retain(scope, viewer, {
       source: "conversation", // or "document" / "event"
       documentId: "thread-42:turn-7", // retaining the same id again replaces it
       entities: [{ text: "Lisbon" }], // names you already know are involved
+      origin: { kind: "conversation", threadId: "thread-42", resourceId: viewer.userId! }, // where it came from
     },
   ],
 });
@@ -520,9 +595,38 @@ await memory.retainLater(scope, viewer, { items: [/* … */] });
 // Recall, as this viewer.
 const { results } = await memory.recall(scope, viewer, { query: "Where do I live?", budget: "mid", maxTokens: 2000 });
 
-// A reasoned, cited answer.
-const answer = await memory.reflect(scope, viewer, { query: "How has my schedule changed this year?" });
+// A reasoned answer, written for a person, in the language you ask for.
+const answer = await memory.reflect(scope, viewer, { query: "How has my schedule changed this year?", language: "Spanish" });
+// answer.text: the answer. answer.basedOn: the memories behind it, with their ids and origins.
 ```
+
+### Where a memory came from
+
+Give each item an `origin` and every fact, observation and reflect source carries it back as
+`origins`:
+
+| `origin` | Use it for | What the model is told |
+|---|---|---|
+| `{ kind: "conversation", threadId, resourceId? }` | A chat you keep (a Mastra thread) | "a conversation", never the id |
+| `{ kind: "document", name, uri? }` | An upload or a filed document | `the document "Lease.pdf"` |
+| `{ kind: "external", name, uri? }` | Data from another system (a CRM, a calendar) | `CRM (external data)` |
+
+An observation built from several memories lists each distinct origin among them that the viewer
+may read. With a conversation origin, open the thread with `loadConversation` (above). With a
+document, use `uri` to link to it. Items of one document share one origin.
+
+### How answers read
+
+Reflect answers are written for the person asking: plain sentences addressed to "you", with every
+name, number and date exactly as remembered. They say "your lease says…" for a document and "you
+told me in May…" for a conversation. Two skills set this, `memory-answering` and
+`reflect-evidence-and-citation`; override them per bank if your product needs another voice.
+
+- **Language:** `language` on the request ("French", "pt-BR") wins. Next is the bank's
+  `llmOutputLanguage`. With neither set, the answer comes back in the language of the question.
+- **Ids:** answers carry no memory ids in their text; ids stay in `basedOn`. Set
+  `idsInAnswer: true` on a request, or `reflectIdsInAnswer: true` on a bank, to keep them for a UI
+  that renders citations.
 
 Pass `entities` to link facts to people or things you already know. For a person with an id in
 your system, pass their exact identity with `resolveEntities: false`, so the graph ties "what we

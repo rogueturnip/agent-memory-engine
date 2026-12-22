@@ -1,6 +1,6 @@
 {
   "name": "@rogueturnip/agent-memory-engine",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Long-term memory for Mastra agents over Postgres: retain, recall, reflect, observations and mental models, with tenant and per-person isolation enforced by row-level security.",
   "license": "MIT",
   "type": "module",
@@ -87,6 +87,8 @@
     "@electric-sql/pglite-pgvector": "0.0.11",
     "@eslint/js": "^10.0.1",
     "@mastra/core": "1.91.0",
+    "@mastra/libsql": "1.35.1",
+    "@mastra/memory": "1.45.0",
     "@types/node": "26.1.0",
     "@types/pg": "^8.20.0",
     "ai": "7.0.57",

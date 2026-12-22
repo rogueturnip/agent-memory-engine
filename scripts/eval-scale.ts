@@ -101,7 +101,7 @@ async function main() {
     config: { enableAutoConsolidation: false },
     embed: hashEmbedder(DIMENSIONS),
   });
-  const result: Record<string, unknown> = { dimensions: DIMENSIONS, queriesPerPoint: QUERIES + 1, postgres: (await pool.query<{ v: string }>("SHOW server_version")).rows[0]!.v };
+  const result: Record<string, unknown> = { dimensions: DIMENSIONS, queriesPerPoint: QUERIES + 1, postgres: (await pool.query<{ server_version: string }>("SHOW server_version")).rows[0]!.server_version };
 
   // 1. One tenant, growing.
   const big: MemoryScope = { tenantId: "tenant:big", bankId: "main" };
