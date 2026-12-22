@@ -1,7 +1,7 @@
 name: Release
 
-# Publishes to npm when a version tag is pushed: git tag v0.2.0 && git push origin v0.2.0
-# (v0.1.0 was published by hand once, so the package existed to trust this workflow.)
+# Stages a release on npm when a version tag is pushed (git tag v0.2.0 && git push origin v0.2.0);
+# a maintainer approves it with 2FA to publish it.
 on:
   push:
     tags: ["v*"]
@@ -26,9 +26,11 @@ jobs:
         run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: bun run check
       - run: bun run check:consumer
-      # Trusted publishing: npm checks this workflow's OIDC identity, so no token is stored
-      # anywhere (package settings on npmjs.com → Trusted Publisher → GitHub Actions,
-      # rogueturnip/agent-memory-engine, release.yml). It needs npm 11.5.1 or later, newer
-      # than the one Node 22 ships with. Provenance comes with it.
-      - run: npm install -g npm@^11.5.1
-      - run: npm publish --access public
+      # Staged publishing through trusted publishing. npm checks this workflow's OIDC identity,
+      # so no token is stored anywhere; provenance comes with it. The trusted publisher allows
+      # only "npm stage publish" (npmjs.com → package settings → Trusted Publisher), so CI can
+      # only stage a release. It goes public when a maintainer approves it with 2FA:
+      # `npm stage list`, then `npm stage approve <stage-id>`, or the package page on npmjs.com.
+      # Needs npm 12, newer than the one Node 22 ships with.
+      - run: npm install -g npm@^12.2.3
+      - run: npm stage publish --access public
