@@ -376,6 +376,14 @@ implementation, recalibrate them on our fixtures.
 All links are rows `(from, to, type, weight, entity)`, de-duplicated by a unique key, inserted
 sorted by (min id, max id, type, entity) for deadlock-free lock ordering.
 
+**When.** Causal links are written with their document. Temporal and semantic links are found
+once per request, after every document of it has committed (documents are written up to four at
+a time). The "batch" below is therefore every fact the request wrote, across its documents.
+Temporal neighbours are one query per slice of 100 units. Semantic neighbours are one query per
+unit, with the `fact_type` written in, because each type has its own partial HNSW index and
+Postgres orders by an index only against a constant (searched with
+`hnsw.iterative_scan = strict_order`).
+
 ### 13.1 Temporal
 Unit date = `occurred_start`, else `mentioned_at`; units without one get none. Window **24 h**.
 Weight = max(0.3, 1 − Δhours/24). For each new unit, take up to **20** nearest same-`fact_type`

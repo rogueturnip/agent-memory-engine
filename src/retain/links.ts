@@ -32,24 +32,32 @@ export async function temporalLinks(tx: Tx, scope: MemoryScope, units: readonly 
   const batchIds = units.map((u) => u.id);
   const links: LinkRow[] = [];
 
-  for (const u of dated) {
-    const { rows } = await tx.query<{ id: string; d: Date | string }>(
-      `(SELECT id, coalesce(occurred_start, mentioned_at) AS d FROM memory.memory_units
-         WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = $3 AND NOT (id = ANY ($5::uuid[]))
-           AND coalesce(occurred_start, mentioned_at) <= $4
-         ORDER BY coalesce(occurred_start, mentioned_at) DESC LIMIT ${NEIGHBOURS})
-       UNION ALL
-       (SELECT id, coalesce(occurred_start, mentioned_at) AS d FROM memory.memory_units
-         WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = $3 AND NOT (id = ANY ($5::uuid[]))
-           AND coalesce(occurred_start, mentioned_at) > $4
-         ORDER BY coalesce(occurred_start, mentioned_at) ASC LIMIT ${NEIGHBOURS})`,
-      [scope.tenantId, scope.bankId, u.factType, u.date, batchIds],
+  // One round trip per slice: each unit's nearest earlier and later neighbours, outside the batch.
+  for (const slice of slices(dated)) {
+    const { rows } = await tx.query<{ uid: string; id: string; d: Date | string }>(
+      `SELECT q.uid, n.id, n.d
+         FROM unnest($3::uuid[], $4::text[], $5::timestamptz[]) AS q(uid, ft, at)
+         CROSS JOIN LATERAL (
+           (SELECT id, coalesce(occurred_start, mentioned_at) AS d FROM memory.memory_units
+             WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = q.ft AND NOT (id = ANY ($6::uuid[]))
+               AND coalesce(occurred_start, mentioned_at) <= q.at
+             ORDER BY coalesce(occurred_start, mentioned_at) DESC LIMIT ${NEIGHBOURS})
+           UNION ALL
+           (SELECT id, coalesce(occurred_start, mentioned_at) AS d FROM memory.memory_units
+             WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = q.ft AND NOT (id = ANY ($6::uuid[]))
+               AND coalesce(occurred_start, mentioned_at) > q.at
+             ORDER BY coalesce(occurred_start, mentioned_at) ASC LIMIT ${NEIGHBOURS})
+         ) n`,
+      [scope.tenantId, scope.bankId, slice.map((u) => u.id), slice.map((u) => u.factType), slice.map((u) => u.date), batchIds],
     );
-    const nearest = rows
-      .map((r) => ({ id: r.id, d: new Date(r.d) }))
-      .sort((a, b) => Math.abs(a.d.getTime() - u.date.getTime()) - Math.abs(b.d.getTime() - u.date.getTime()))
-      .slice(0, NEIGHBOURS);
-    for (const n of nearest) links.push({ from: u.id, to: n.id, type: "temporal", weight: temporalWeight(u.date, n.d) });
+    const byUnit = new Map<string, { id: string; d: Date }[]>();
+    for (const r of rows) byUnit.set(r.uid, [...(byUnit.get(r.uid) ?? []), { id: r.id, d: new Date(r.d) }]);
+    for (const u of slice) {
+      const nearest = (byUnit.get(u.id) ?? [])
+        .sort((a, b) => Math.abs(a.d.getTime() - u.date.getTime()) - Math.abs(b.d.getTime() - u.date.getTime()))
+        .slice(0, NEIGHBOURS);
+      for (const n of nearest) links.push({ from: u.id, to: n.id, type: "temporal", weight: temporalWeight(u.date, n.d) });
+    }
   }
 
   // Within the batch: each unit to the following same-type units inside the window, both ways.
@@ -94,19 +102,49 @@ export function causalLinks(units: readonly { id: string; causedBy: readonly num
  */
 export async function semanticLinks(tx: Tx, scope: MemoryScope, units: readonly { id: string; factType: string; embedding: readonly number[] }[]): Promise<LinkRow[]> {
   const out: LinkRow[] = [];
+  // Iterative scan, as recall uses: in a database shared by many tenants the index's nearest
+  // rows are mostly other tenants', and without it a small tenant's facts found few neighbours.
   await tx.query(`SET LOCAL hnsw.ef_search = 60`);
-  for (const u of units) {
-    const { rows } = await tx.query<{ id: string; sim: number }>(
-      `SELECT id, 1 - (embedding <=> $4::vector) AS sim FROM memory.memory_units
-        WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = $3 AND id <> $5 AND embedding IS NOT NULL
-        ORDER BY embedding <=> $4::vector LIMIT ${SEMANTIC_TOP}`,
-      [scope.tenantId, scope.bankId, u.factType, JSON.stringify(u.embedding), u.id],
-    );
-    for (const r of rows) {
-      const sim = Number(r.sim);
-      if (Number.isFinite(sim) && sim >= SEMANTIC_MIN) out.push({ from: u.id, to: r.id, type: "semantic", weight: Math.min(1, Math.max(0, sim)) });
+  await tx.query(`SET LOCAL hnsw.iterative_scan = strict_order`);
+  await tx.query(`SET LOCAL hnsw.max_scan_tuples = 4000`);
+  // pgvector prices its HNSW scan above reading and sorting a mid-sized bank, so Postgres read
+  // the whole bank for every lookup (20–100 ms each at 12,000 facts; 5 ms on the index). With
+  // sequential scans and sorts off, the HNSW index is the only plan that returns rows in
+  // distance order. This transaction runs only these lookups.
+  await tx.query(`SET LOCAL enable_seqscan = off`);
+  await tx.query(`SET LOCAL enable_sort = off`);
+  // One query per unit, with the type written into the SQL (from this fixed list only): the
+  // HNSW indexes are partial, one per type, and a type passed as a value cannot select one.
+  // Not batched: Postgres orders by an index only against a constant, so a LATERAL join over
+  // many query vectors read every row of the bank instead.
+  for (const type of INDEXED_TYPES) {
+    for (const u of units.filter((x) => x.factType === type)) {
+      const { rows } = await tx.query<{ id: string; sim: number }>(
+        `SELECT id, 1 - (embedding <=> $3::vector) AS sim FROM memory.memory_units
+          WHERE tenant_id = $1 AND bank_id = $2 AND fact_type = '${type}' AND id <> $4 AND embedding IS NOT NULL
+          ORDER BY embedding <=> $3::vector LIMIT ${SEMANTIC_TOP}`,
+        [scope.tenantId, scope.bankId, JSON.stringify(u.embedding), u.id],
+      );
+      collect(rows.map((r) => ({ uid: u.id, id: r.id, sim: r.sim })));
     }
   }
+  return out;
+
+  function collect(rows: { uid: string; id: string; sim: number }[]) {
+    for (const r of rows) {
+      const sim = Number(r.sim);
+      if (Number.isFinite(sim) && sim >= SEMANTIC_MIN) out.push({ from: r.uid, to: r.id, type: "semantic", weight: Math.min(1, Math.max(0, sim)) });
+    }
+  }
+}
+
+/** The fact types with an HNSW index of their own (migrations/baseline.ts). */
+const INDEXED_TYPES = ["world", "experience", "observation"] as const;
+
+/** Batches small enough to keep one statement's parameters (embeddings included) modest. */
+function slices<T>(xs: readonly T[], size = 100): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < xs.length; i += size) out.push(xs.slice(i, i + size));
   return out;
 }
 

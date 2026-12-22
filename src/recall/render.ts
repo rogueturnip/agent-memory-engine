@@ -1,4 +1,5 @@
 import { isCoarseRange } from "./fusion";
+import { describeOrigin } from "../origin";
 import type { RecallFact } from "./types";
 
 /**
@@ -37,9 +38,16 @@ export function memoryDate(f: Dated): string {
   return said && !sameDay(start, said) ? `[${when}; mentioned ${formatDay(said)}]` : `[${when}]`;
 }
 
-export function memoryLine(f: Dated & Pick<RecallFact, "text">): string {
+/**
+ * A document or external source is named after the fact ("(from the document
+ * "Lease.pdf")"). A conversation is not: it is the default, and its thread id
+ * is for the host, never the model.
+ */
+export function memoryLine(f: Dated & Pick<RecallFact, "text"> & { origins?: RecallFact["origins"] }): string {
   const date = memoryDate(f);
-  return date ? `${date} ${f.text}` : f.text;
+  const named = (f.origins ?? []).filter((o) => o.kind !== "conversation").map(describeOrigin);
+  const line = named.length ? `${f.text} (from ${named.join("; ")})` : f.text;
+  return date ? `${date} ${line}` : line;
 }
 
 /** Oldest first, undated last: the latest value and every item of a count sit in reading order. */

@@ -35,6 +35,26 @@ afterAll(async () => {
 });
 
 describe("retain", () => {
+  it("writes the documents of one request side by side, and links them to each other", async () => {
+    const scope = freshScope();
+    const { deps: d } = deps(() => facts());
+    const day = (n: number) => new Date(Date.UTC(2026, 9, n));
+    const out = await retain(d, scope, SYSTEM, {
+      mode: "chunks",
+      items: Array.from({ length: 10 }, (_, k) => ({ content: `The pool gate was checked on day ${k + 1}.`, eventDate: day(k + 1) })),
+    });
+    const ids = out.items.map((i) => i.factIds[0]!);
+    expect(new Set(ids).size).toBe(10);
+    const docs = await rows<{ n: number }>(`SELECT count(*)::int AS n FROM memory.memory_documents WHERE tenant_id = $1 AND bank_id = $2`, [scope.tenantId, scope.bankId]);
+    expect(docs[0]!.n).toBe(10);
+    // Day 1 and day 2 came in different documents of the same request: they are linked in time, and by meaning.
+    const between = await rows<{ link_type: string }>(
+      `SELECT DISTINCT link_type FROM memory.memory_links WHERE tenant_id = $1 AND bank_id = $2 AND from_unit_id = ANY ($3::uuid[]) AND to_unit_id = ANY ($3::uuid[]) ORDER BY 1`,
+      [scope.tenantId, scope.bankId, [ids[0], ids[1]]],
+    );
+    expect(between.map((r) => r.link_type)).toEqual(["semantic", "temporal"]);
+  });
+
   it("stores facts with entities, dates, visibility and the skill versions that made them", async () => {
     const scope = freshScope();
     const { deps: d, calls } = deps(() =>

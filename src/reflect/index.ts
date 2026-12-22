@@ -9,6 +9,7 @@ import type { MemoryConfig } from "../config";
 import type { SqlPool } from "../db";
 import { withScope } from "../db";
 import { invalidInput, MemoryError } from "../errors";
+import { sameOrigin, type MemoryOrigin } from "../origin";
 import type { Budget, RecallRequest, RecallResult, TagFilter } from "../recall/types";
 import type { MemoryScope, Viewer } from "../scope";
 import type { SkillContext, SkillRegistry } from "../skills/registry";
@@ -60,6 +61,11 @@ export interface ReflectRequest extends TagFilter {
   toolDefaults?: Partial<ToolDefaults>;
   /** Answer as sections (a knowledge page), not prose. */
   answerAsDocument?: boolean;
+  /**
+   * The language to answer in ("French", "es", "Brazilian Portuguese"). Wins over
+   * the bank's `llmOutputLanguage`; neither set = the question's language.
+   */
+  language?: string;
   applyAllDirectives?: boolean;
   /** Keep memory ids in the answer text. Default: the bank's `reflectIdsInAnswer` (off). */
   idsInAnswer?: boolean;
@@ -79,6 +85,8 @@ export interface BasedOnUnit {
   occurredEnd: string | null;
   mentionedAt: string | null;
   documentId: string | null;
+  /** Where it came from (see RecallFact.origins): a conversation, a document or external data. */
+  origins: MemoryOrigin[];
 }
 
 export interface ReflectResult {
@@ -251,7 +259,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const filter: TagFilter = { tags: request.tags, tagsMatch: request.tagsMatch, tagGroups: request.tagGroups };
     const directives = applicableDirectives(await listDirectives(deps.pool, deps.scope, deps.viewer, { activeOnly: true }), filter, request.applyAllDirectives === true);
     const disposition = normaliseDisposition(deps.bank.disposition);
-    const outputLanguage = cfg.llmOutputLanguage.trim() || null;
+    const outputLanguage = answerLanguage(request.language) ?? (cfg.llmOutputLanguage.trim() || null);
     const excluded = new Set(request.excludeMentalModelIds ?? []);
     const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations });
     if (request.excludeMentalModels) {
@@ -713,6 +721,15 @@ async function structured(
 
 // ── §10 based_on ─────────────────────────────────────────────────────────
 
+/** A language name or code, one short line: it is written into the prompt. */
+function answerLanguage(v: string | undefined): string | null {
+  if (v === undefined) return null;
+  const t = v.trim();
+  if (!t) return null;
+  if (t.length > 60 || !/^[\p{L}\p{M}][\p{L}\p{M}\s()'-]*$/u.test(t)) throw invalidInput("language must be a language name or code, such as \"French\" or \"pt-BR\"");
+  return t;
+}
+
 async function buildBasedOn(
   deps: ReflectDeps,
   state: ReflectState,
@@ -726,9 +743,16 @@ async function buildBasedOn(
   const rows = unitIds.length
     ? await withScope(deps.pool, deps.scope, deps.viewer, async (tx) =>
         (
-          await tx.query<{ id: string; text: string; fact_type: string; occurred_start: Date | null; occurred_end: Date | null; mentioned_at: Date | null; document_id: string | null }>(
-            `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, document_id FROM memory.memory_units
-              WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[])`,
+          await tx.query<{ id: string; text: string; fact_type: string; occurred_start: Date | null; occurred_end: Date | null; mentioned_at: Date | null; document_id: string | null; origins: MemoryOrigin[] | null }>(
+            // A fact's origin is its document's; an observation's, those of the readable facts behind it.
+            `SELECT u.id, u.text, u.fact_type, u.occurred_start, u.occurred_end, u.mentioned_at, u.document_id,
+                    (SELECT jsonb_agg(DISTINCT d.origin) FROM memory.memory_documents d
+                      WHERE d.tenant_id = u.tenant_id AND d.bank_id = u.bank_id AND d.origin IS NOT NULL
+                        AND d.id IN (SELECT s.document_id FROM memory.memory_units s
+                                      WHERE s.tenant_id = u.tenant_id AND s.bank_id = u.bank_id
+                                        AND (s.id = u.id OR s.id = ANY (u.source_memory_ids)))) AS origins
+               FROM memory.memory_units u
+              WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
             [deps.scope.tenantId, deps.scope.bankId, unitIds],
           )
         ).rows,
@@ -743,6 +767,7 @@ async function buildBasedOn(
     occurredEnd: iso(r.occurred_end),
     mentionedAt: iso(r.mentioned_at),
     documentId: r.document_id,
+    origins: (r.origins ?? []).filter((o, i, all) => all.findIndex((x) => sameOrigin(x, o)) === i),
   });
   return {
     world: rows.filter((r) => r.fact_type === "world").map(unit),

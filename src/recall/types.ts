@@ -1,3 +1,4 @@
+import type { MemoryOrigin } from "../origin";
 /**
  * Recall request/response shapes (spec/recall.md §1, §13) and the settings
  * that steer it (§3, §16). Wire names are snake_case in the spec; these are
@@ -88,6 +89,13 @@ export interface RecallFact {
   chunkId: string | null;
   tags: string[];
   metadata: Record<string, unknown>;
+  /**
+   * Where it came from, as the host said when it retained it: a conversation
+   * (its thread), a document or external data. One for a fact (none if the
+   * host gave none); for an observation, the distinct origins of the facts
+   * behind it that this viewer can read.
+   */
+  origins: MemoryOrigin[];
   /**
    * Observations only: how many memories back it. A habit seen in eight
    * conversations is not the same as one mentioned once. Absent on plain facts.

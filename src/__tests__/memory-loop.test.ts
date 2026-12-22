@@ -1,7 +1,8 @@
 import { Agent } from "@mastra/core/agent";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createMemoryEngine, type MemoryEngine } from "../engine";
-import { memoryInputProcessor, memoryOutputProcessor } from "../mastra";
+import { RequestContext } from "@mastra/core/request-context";
+import { loadConversation, memoryInputProcessor, memoryOutputProcessor, memoryReflectTool, type ConversationStore } from "../mastra";
 import type { EnqueueMessage } from "../operations";
 import type { Viewer } from "../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../testing";
@@ -36,10 +37,14 @@ function staffAgent() {
   return { agent, calls: seen.calls };
 }
 
-async function chat(viewer: Viewer, text: string) {
+async function chat(viewer: Viewer, text: string, thread?: { id: string; resourceId: string }) {
   const { agent, calls } = staffAgent();
   const binding = { memory: engine, scope, viewer, onError: (err: unknown) => { throw err; } };
+  // What Mastra memory puts on the request context for a run on a thread.
+  const requestContext = new RequestContext();
+  if (thread) requestContext.set("MastraMemory", { thread: { id: thread.id }, resourceId: thread.resourceId });
   await agent.generate(text, {
+    requestContext,
     inputProcessors: [memoryInputProcessor(binding)],
     outputProcessors: [
       memoryOutputProcessor(binding, {
@@ -95,5 +100,62 @@ describe("remember across conversations", () => {
     await engine.banks.ensure(other);
     const out = await engine.recall(other, { userId: "u-res", audiences: [] }, { query: "dog called Biscuit" });
     expect(out.results).toEqual([]);
+  });
+
+  it("a memory from a chat points back to its thread, and the host can load the whole conversation while it exists", async () => {
+    const before = sent.length;
+    await chat(resident, "My car is a blue Honda Civic.", { id: "thread-car", resourceId: "u-res" });
+    const job = sent.slice(before).find((m) => m.kind === "retain")!;
+    expect(await engine.operations.run(job.id)).toBe("completed");
+    const rows = await db.superuser<{ origin: unknown }>(`SELECT origin FROM memory.memory_documents WHERE tenant_id = $1 AND original_text LIKE '%Honda%'`, [scope.tenantId]);
+    expect(rows[0]!.origin).toEqual({ kind: "conversation", threadId: "thread-car", resourceId: "u-res" });
+
+    // The host's Mastra memory: the thread exists, then is deleted.
+    const threads = new Map([["thread-car", { id: "thread-car", resourceId: "u-res", title: "Car", createdAt: new Date("2026-12-01") }]]);
+    const store: ConversationStore = {
+      getThreadById: async ({ threadId }) => threads.get(threadId) ?? null,
+      recall: async ({ threadId }) => ({ messages: threadId === "thread-car" ? [{ role: "user", content: "My car is a blue Honda Civic." }] : [] }),
+    };
+    const origins = [{ kind: "conversation" as const, threadId: "thread-car", resourceId: "u-res" }];
+    expect(await loadConversation(store, origins)).toMatchObject({ threadId: "thread-car", title: "Car", messages: [{ content: "My car is a blue Honda Civic." }] });
+    // Another resource's thread under the same id is not this memory's conversation.
+    expect(await loadConversation(store, [{ kind: "conversation", threadId: "thread-car", resourceId: "u-other" }])).toBeNull();
+    // A document has no conversation to load.
+    expect(await loadConversation(store, [{ kind: "document", name: "Lease.pdf" }])).toBeNull();
+    threads.delete("thread-car");
+    expect(await loadConversation(store, origins)).toBeNull();
+  });
+
+  it("the reflect tool passes the language on, and names sources without thread ids", async () => {
+    const asked: unknown[] = [];
+    const memory = {
+      reflect: async (_s: unknown, _v: unknown, req: unknown) => {
+        asked.push(req);
+        const unit = { id: "x", text: "t", type: "world", occurredStart: null, occurredEnd: null, mentionedAt: null, documentId: null };
+        return {
+          text: "Tu perro se llama Biscuit.",
+          document: null,
+          basedOn: {
+            world: [
+              { ...unit, origins: [{ kind: "conversation" as const, threadId: "thread-secret" }] },
+              { ...unit, origins: [{ kind: "document" as const, name: "Pet licence.pdf" }] },
+            ],
+            experience: [],
+            opinion: [],
+            observation: [],
+            "mental-models": [],
+            directives: [],
+          },
+        } as never;
+      },
+    };
+    const tool = memoryReflectTool({ memory, scope, viewer: resident, language: "Spanish" });
+    const run = (input: Record<string, unknown>) => (tool.execute as unknown as (i: unknown) => Promise<Record<string, unknown>>)(input);
+    const out = await run({ question: "What is my dog called?" });
+    expect(asked[0]).toMatchObject({ query: "What is my dog called?", language: "Spanish" });
+    expect(out["from"]).toEqual(["a conversation", 'the document "Pet licence.pdf"']);
+    expect(JSON.stringify(out)).not.toContain("thread-secret");
+    await run({ question: "What is my dog called?", language: "French" });
+    expect(asked[1]).toMatchObject({ language: "French" });
   });
 });

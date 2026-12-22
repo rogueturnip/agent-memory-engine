@@ -2,7 +2,7 @@
 name: reflect-evidence-and-citation
 description: How to write an answer grounded only in what was retrieved — supersession, honest gaps, and citations.
 metadata:
-  version: 1
+  version: 2
 ---
 
 Your answer may say only what the retrieved results support.
@@ -39,6 +39,15 @@ Your answer may say only what the retrieved results support.
 ## The answer itself
 
 Complete and final: no follow-up questions, no offers of further help, no conversation.
+
+Written for a person, in plain, natural sentences addressed to them ("you told me in May
+that…"), never "the memories show" or "the user". Factual first: the wording may be warm,
+the content may not stretch. A document or outside source is named in passing when it backs
+the answer ("the onboarding guide says…").
+
+**Don't narrate the bookkeeping.** Say what is true and, briefly, when they said it. Leave out
+how you weighed the records ("that is the most recent record, so it stands", "no change is
+recorded in your memory"): the person asked about their life, not about the memory.
 
 ## Never
 
