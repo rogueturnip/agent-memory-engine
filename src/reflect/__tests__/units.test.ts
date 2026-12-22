@@ -18,6 +18,22 @@ describe("Presenter (§8)", () => {
     expect(p.resolveProse(`See f1 and o1 and ${stranger}.`)).toBe(`See ${A} and ${B} and ${UNVERIFIED_ID}.`);
   });
 
+  it("leaves ids out of an answer: the aliases it issued, any UUID, and the citation brackets they leave empty", () => {
+    const p = new Presenter();
+    p.alias("fact", A);
+    p.alias("chunk", `main_${B}_0`);
+    // What a real-model answer did (Did I ever like Nike?): ids in a citation bracket.
+    expect(p.stripIds("On May 5 you said you liked Nike (memory f1, chunk c1). So yes.")).toBe("On May 5 you said you liked Nike. So yes.");
+    expect(p.stripIds(`You stopped in June (memories ${A} and ${A}, chunk main_${B}_0).`)).toBe("You stopped in June.");
+    expect(p.stripIds("Yes [f1].")).toBe("Yes.");
+    // A bracket that says something else keeps it.
+    expect(p.stripIds("You liked it (f1; from your May chat).")).toBe("You liked it (from your May chat).");
+    // An id left in running text goes, with the word that named it.
+    expect(p.stripIds("You liked Nike, see memory f1.")).toBe("You liked Nike.");
+    // Only aliases this presenter issued: "p7" and "F1" are ordinary words here.
+    expect(p.stripIds("Room p7 and the F1 race.")).toBe("Room p7 and the F1 race.");
+  });
+
   it("knows what it already showed", () => {
     const p = new Presenter();
     expect(p.firstShowing("memories", A, true)).toBe(true);

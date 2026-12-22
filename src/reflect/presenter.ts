@@ -63,6 +63,36 @@ export class Presenter {
     return this.scrub(swapped);
   }
 
+  /**
+   * The answer with no ids in it, for a person to read: every alias this
+   * presenter issued and every UUID (bare or inside a chunk id) is removed, with
+   * the words that only named it ("memory", "see", "chunk") and any bracket it
+   * leaves holding nothing else. Aliases it never issued are ordinary words
+   * ("room p7"). The ids stay available in `basedOn`.
+   */
+  stripIds(text: string): string {
+    const token = (t: string) => this.toId.has(t) || /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(t);
+    const TOKEN = /[\w.-]*[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}[\w.-]*|\b[fopc]\d+\b/gi;
+    const NAMING = /^(?:see|cf\.?|and|memor(?:y|ies)|chunks?|observations?|facts?|pages?|ids?|sources?|from)$/i;
+    const bracketed = text.replace(/\s*([([])([^()[\]]*)([)\]])/g, (whole, open: string, inner: string, close: string) => {
+      const ids = [...inner.matchAll(TOKEN)].filter((m) => token(m[0]));
+      if (!ids.length) return whole;
+      const rest = inner.replace(TOKEN, (t) => (token(t) ? "" : t));
+      const words = rest.split(/[\s,;:]+/).filter(Boolean);
+      if (words.every((w) => NAMING.test(w))) return "";
+      const kept = rest
+        .replace(/\b(?:memor(?:y|ies)|chunks?|observations?|facts?|pages?|ids?)\b\s*(?=[,;]|$)/gi, "")
+        .replace(/(?:\s*[,;])+\s*(?=[,;]|$)/g, "")
+        .replace(/^[\s,;:]+|[\s,;:]+$/g, "");
+      return `${whole.match(/^\s*/)![0]}${open}${kept}${close}`;
+    });
+    const NAMED = /(?:\s*[,;])?(?:\s+(?:see|cf\.?))?(?:\s+(?:memor(?:y|ies)|chunks?|observations?|facts?|pages?|ids?))?\s*/;
+    return bracketed
+      .replace(new RegExp(`${NAMED.source}(${TOKEN.source})`, "gi"), (whole, t: string) => (token(t) ? "" : whole))
+      .replace(/[ \t]{2,}/g, " ")
+      .replace(/\s+([.,;:!?])/g, "$1");
+  }
+
   scrub(text: string): string {
     return text.replace(UUID, (m) => (this.seen.has(m.toLowerCase()) ? m : UNVERIFIED_ID));
   }

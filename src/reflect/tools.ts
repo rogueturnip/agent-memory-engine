@@ -5,6 +5,7 @@ import { withScope } from "../db";
 import { vectorLiteral } from "../recall/arms";
 import { matchesTagFilter } from "../recall/tags";
 import type { RecallFact, RecallRequest, RecallResult, TagFilter } from "../recall/types";
+import { describeOrigin } from "../origin";
 import type { MemoryScope, Viewer } from "../scope";
 import { prune, shortTime, type IdKind, type Presenter } from "./presenter";
 
@@ -112,6 +113,8 @@ function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string
     mentioned_at: shortTime(f.mentionedAt),
     entities: f.entities,
     metadata: f.metadata,
+    // Where it came from, by kind and name only: a thread id never reaches the model.
+    from: (f.origins ?? []).map(describeOrigin),
     chunk: f.chunkId ? ctx.presenter.alias("chunk", f.chunkId) : null,
   });
 }

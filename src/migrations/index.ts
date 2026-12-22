@@ -4,6 +4,8 @@ import { renderConsolidation } from "./consolidation";
 import { renderMentalModelCron } from "./mental-models";
 import { renderLinksPrimaryKey } from "./links-primary-key";
 import { renderMillisecondTimestamps } from "./millisecond-timestamps";
+import { renderDocumentOrigin } from "./document-origin";
+import { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 import { renderPersonRights } from "./person-rights";
 
 export { renderBaseline, ALL_TABLES, TENANT_TABLES, VISIBLE_TABLES, type BaselineOptions } from "./baseline";
@@ -13,6 +15,8 @@ export { renderConsolidation } from "./consolidation";
 export { renderMentalModelCron } from "./mental-models";
 export { renderLinksPrimaryKey } from "./links-primary-key";
 export { renderMillisecondTimestamps } from "./millisecond-timestamps";
+export { renderDocumentOrigin } from "./document-origin";
+export { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 
 /**
  * Every schema change, in order. A host applies each one exactly once through
@@ -28,6 +32,8 @@ export const MIGRATIONS: readonly { id: string; render(opts: BaselineOptions): s
   { id: "0005_mental_model_cron", render: () => renderMentalModelCron() },
   { id: "0006_links_primary_key", render: () => renderLinksPrimaryKey() },
   { id: "0007_millisecond_timestamps", render: () => renderMillisecondTimestamps() },
+  { id: "0008_document_origin", render: () => renderDocumentOrigin() },
+  { id: "0009_temporal_neighbour_index", render: () => renderTemporalNeighbourIndex() },
 ];
 
 /** All migrations in order, as one script — what an empty database needs. */

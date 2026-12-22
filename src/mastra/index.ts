@@ -2,6 +2,7 @@ import type { InputProcessor, OutputProcessor, ProcessInputArgs, ProcessOutputRe
 import { createTool } from "@mastra/core/tools";
 import { z } from "zod";
 import { MemoryError } from "../errors";
+import { describeOrigin, type MemoryOrigin } from "../origin";
 import type { ReflectRequest, ReflectResult } from "../reflect";
 import { memoryLine } from "../recall/render";
 import type { RecallFact, RecallRequest, RecallResult } from "../recall/types";
@@ -123,6 +124,12 @@ export interface RetainOptions {
   actor: Actor;
   /** Describes the exchange to extraction ("chat with the support assistant"). */
   context?: string;
+  /**
+   * Record the Mastra thread each turn came from (default true), so a host can
+   * load the whole conversation later with `loadConversation`. Off: the memory
+   * says only that it came from a conversation.
+   */
+  recordThread?: boolean;
   // No document id on purpose: retain REPLACES a document, so a per-thread id
   // would wipe the thread's earlier facts on every turn. Each turn is its own
   // document until append mode lands.
@@ -132,7 +139,7 @@ export function memoryOutputProcessor(binding: MemoryBinding, opts: RetainOption
   return {
     id: "memory-retain",
     name: "memory-retain",
-    processOutputResult({ messages, messageList, result }: ProcessOutputResultArgs) {
+    processOutputResult({ messages, messageList, result, requestContext }: ProcessOutputResultArgs) {
       // `messages` here are the RESPONSE; the question lives in the list's input.
       const asked = lastUserText(messageList.get.input.db()) ?? lastUserText(messages);
       const answered = result.text?.trim();
@@ -144,13 +151,59 @@ export function memoryOutputProcessor(binding: MemoryBinding, opts: RetainOption
         // Fire and forget: the answer never waits on memory.
         void binding.memory
           .retainLater(binding.scope, opts.actor, {
-            items: [{ content, context: opts.context ?? null, eventDate: new Date(), visibility: opts.visibility, source: "conversation" }],
+            items: [
+              {
+                content,
+                context: opts.context ?? null,
+                eventDate: new Date(),
+                visibility: opts.visibility,
+                source: "conversation",
+                ...(opts.recordThread === false ? {} : threadOrigin(requestContext)),
+              },
+            ],
           })
           .catch((err: unknown) => binding.onError?.(err, "retain"));
       }
       return messageList;
     },
   };
+}
+
+/** The Mastra thread this run belongs to, as Mastra memory puts it on the request context. */
+function threadOrigin(requestContext: ProcessOutputResultArgs["requestContext"]): { origin?: MemoryOrigin } {
+  const ctx = requestContext?.get("MastraMemory") as { thread?: { id?: unknown }; resourceId?: unknown } | undefined;
+  const threadId = ctx?.thread?.id;
+  if (typeof threadId !== "string" || !threadId) return {};
+  const resourceId = typeof ctx?.resourceId === "string" && ctx.resourceId ? ctx.resourceId : undefined;
+  return { origin: { kind: "conversation", threadId, ...(resourceId ? { resourceId } : {}) } };
+}
+
+/** What `loadConversation` needs from a Mastra `Memory`: its thread and message reads. */
+export interface ConversationStore {
+  getThreadById(args: { threadId: string }): Promise<{ id: string; resourceId: string; title?: string; createdAt: Date } | null>;
+  recall(args: { threadId: string; resourceId?: string; perPage?: number | false }): Promise<{ messages: unknown[] }>;
+}
+
+export interface Conversation<M = unknown> {
+  threadId: string;
+  title: string | null;
+  createdAt: Date;
+  messages: M[];
+}
+
+/**
+ * The whole conversation a memory came from, or null when it has none, is not
+ * a conversation, or the thread was deleted (or belongs to another resource).
+ * Pass the host's Mastra `Memory`. The thread is read as the origin names it:
+ * a memory never reaches a thread its own resource does not own.
+ */
+export async function loadConversation<M = unknown>(store: ConversationStore, origins: readonly MemoryOrigin[]): Promise<Conversation<M> | null> {
+  const origin = origins.find((o) => o.kind === "conversation");
+  if (!origin || origin.kind !== "conversation") return null;
+  const thread = await store.getThreadById({ threadId: origin.threadId });
+  if (!thread || (origin.resourceId && thread.resourceId !== origin.resourceId)) return null;
+  const { messages } = await store.recall({ threadId: thread.id, resourceId: thread.resourceId, perPage: false });
+  return { threadId: thread.id, title: thread.title ?? null, createdAt: thread.createdAt, messages: messages as M[] };
 }
 
 export interface ReflectAccess {
@@ -177,6 +230,8 @@ export function memoryReflectTool(binding: {
   viewer: Viewer;
   /** What this memory holds, in the host's words, for the model choosing the tool. Default: {@link DEFAULT_REFLECT_DESCRIPTION}. */
   description?: string;
+  /** Answer in this language ("French", "es"), unless the person asks for another. Default: the question's language. */
+  language?: string;
   onError?: (err: unknown) => void;
 }) {
   return createTool({
@@ -185,11 +240,16 @@ export function memoryReflectTool(binding: {
     inputSchema: z.object({
       question: z.string().min(1).max(2000).describe("The question, in full."),
       depth: z.enum(["low", "mid", "high"]).optional().describe("How hard to search; default low."),
+      language: z.string().min(1).max(60).optional().describe("Only when the person asked for the answer in a particular language."),
     }),
-    execute: (async (input: { question: string; depth?: "low" | "mid" | "high" }) => {
+    execute: (async (input: { question: string; depth?: "low" | "mid" | "high"; language?: string }) => {
       try {
-        const out = await binding.memory.reflect(binding.scope, binding.viewer, { query: input.question, budget: input.depth ?? "low" });
-        return { answer: out.text, sources: out.basedOn.world.length + out.basedOn.experience.length + out.basedOn.observation.length };
+        const language = input.language ?? binding.language;
+        const out = await binding.memory.reflect(binding.scope, binding.viewer, { query: input.question, budget: input.depth ?? "low", ...(language ? { language } : {}) });
+        const units = [...out.basedOn.world, ...out.basedOn.experience, ...out.basedOn.observation];
+        // Where the answer came from, by kind and name only: thread ids stay with the host.
+        const from = [...new Set(units.flatMap((u) => u.origins.map(describeOrigin)))];
+        return { answer: out.text, sources: units.length, from };
       } catch (err) {
         // A tenant with no memory yet is "nothing recorded", not a failure.
         if (err instanceof MemoryError && err.code === "NOT_FOUND") return { answer: "Nothing has been recorded in memory yet.", sources: 0 };

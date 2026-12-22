@@ -123,6 +123,7 @@ expensive stats aggregate. We port the stats read queries; the cache only if the
 | `content_hash` | text | yes | | Hash of `original_text`; compare-and-swap guard for append mode |
 | `retain_params` | jsonb | yes | | The retain options this document was last processed with (so reprocess repeats them) |
 | `tags` | text[] | no | `{}` | Document-level tags |
+| `origin` | jsonb | yes | | Where it came from (`src/origin.ts`): `{kind:"conversation", threadId, resourceId?}`, `{kind:"document", name, uri?}` or `{kind:"external", name, uri?}`. Migration 8 |
 | `created_at`, `updated_at` | timestamptz | no | now() | |
 
 - **PK** `(tenant_id, bank_id, id)`.

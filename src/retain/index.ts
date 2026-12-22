@@ -3,6 +3,7 @@ import type { SqlPool, Tx } from "../db";
 import { withScope } from "../db";
 import { forbidden, invalidInput } from "../errors";
 import { uuidv7 } from "../ids";
+import { parseOrigin, sameOrigin, type MemoryOrigin } from "../origin";
 import { SYSTEM, TENANT_VISIBLE, assertScope, assertVisibility, canSee, visibilityColumns, type Actor, type MemoryScope, type Visibility } from "../scope";
 import type { SkillRegistry } from "../skills/registry";
 import { chunkId, chunkText, sha256Hex } from "./chunking";
@@ -43,6 +44,12 @@ export interface RetainItem {
   factType?: "world" | "experience";
   /** Selects extraction skills: a `document` gets the critical-points overlay. */
   source?: "conversation" | "document" | "event";
+  /**
+   * Where this came from: a conversation (its thread, so the host can load it
+   * whole), a document or external data. Recall and reflect hand it back. Every
+   * item of one document shares it.
+   */
+  origin?: MemoryOrigin;
 }
 
 export interface RetainRequest {
@@ -138,6 +145,7 @@ export async function retain(deps: RetainDeps, scope: MemoryScope, actor: Actor,
   visibilities.forEach((v, i) => {
     if (!canSee(actor, v)) throw forbidden(`item ${i}: cannot retain at a visibility the caller cannot see`);
   });
+  const origins = request.items.map((i) => (i.origin === undefined || i.origin === null ? null : parseOrigin(i.origin)));
 
   // 2. Screening, before anything reaches a model or the database.
   const items = request.items.map((item, i) => {
@@ -159,16 +167,55 @@ export async function retain(deps: RetainDeps, scope: MemoryScope, actor: Actor,
   const usage: ExtractionUsage = { inputTokens: 0, outputTokens: 0 };
   const factIds: string[][] = items.map(() => []);
 
-  for (const [documentId, indices] of docs) {
+  // Check every document before writing any.
+  const plan = [...docs].map(([documentId, indices]) => {
     const vis = items[indices[0]!]!.visibility;
     if (indices.some((i) => JSON.stringify(items[i]!.visibility) !== JSON.stringify(vis))) {
       throw invalidInput(`document ${documentId}: every item of one document must share one visibility`);
     }
-    const out = await retainDocument(deps, scope, documentId, vis, mode, indices.map((i) => ({ index: i, ...items[i]! })), usage, request.ifExists ?? "replace");
-    for (const [i, ids] of out) factIds[i] = ids;
-  }
+    const origin = origins[indices[0]!]!;
+    if (indices.some((i) => { const o = origins[i]!; return origin === null ? o !== null : o === null || !sameOrigin(o, origin); })) {
+      throw invalidInput(`document ${documentId}: every item of one document must share one origin`);
+    }
+    return { documentId, indices, vis, origin };
+  });
+
+  // Documents are written side by side (as concurrent retain jobs already are),
+  // and the link passes run once for all of them after every write has committed,
+  // so documents of one request link to each other too.
+  const pending: PendingLinks[] = [];
+  await inParallel(plan, DOCUMENT_CONCURRENCY, async ({ documentId, indices, vis, origin }) => {
+    const out = await retainDocument(deps, scope, documentId, vis, origin, mode, indices.map((i) => ({ index: i, ...items[i]! })), usage, request.ifExists ?? "replace");
+    for (const [i, ids] of out.factIds) factIds[i] = ids;
+    if (out.links) pending.push(out.links);
+  });
+  await writeDeferredLinks(deps, scope, pending);
 
   return { items: items.map((x, i) => ({ factIds: factIds[i]!, blocked: x.blocked })), usage };
+}
+
+/** Documents of one request written at once; each holds a pool connection while it writes. */
+const DOCUMENT_CONCURRENCY = 4;
+
+interface PendingLinks {
+  dated: { id: string; factType: string; date: Date | null }[];
+  embedded: { id: string; factType: string; embedding: number[] }[];
+}
+
+async function inParallel<T>(xs: readonly T[], limit: number, fn: (x: T) => Promise<void>): Promise<void> {
+  let next = 0;
+  const worker = async () => {
+    while (next < xs.length) await fn(xs[next++]!);
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, xs.length) }, worker));
+}
+
+/** Temporal then semantic links for every fact the request wrote (§13.2), once all of it is committed. */
+async function writeDeferredLinks(deps: RetainDeps, scope: MemoryScope, pending: readonly PendingLinks[]): Promise<void> {
+  const dated = pending.flatMap((p) => p.dated);
+  if (dated.length === 0) return;
+  await withScope(deps.pool, scope, SYSTEM, async (tx) => writeLinks(tx, scope, await temporalLinks(tx, scope, dated)));
+  await withScope(deps.pool, scope, SYSTEM, async (tx) => writeLinks(tx, scope, await semanticLinks(tx, scope, pending.flatMap((p) => p.embedded))));
 }
 
 async function retainDocument(
@@ -176,11 +223,12 @@ async function retainDocument(
   scope: MemoryScope,
   documentId: string,
   visibility: Visibility,
+  origin: MemoryOrigin | null,
   mode: "concise" | "chunks",
   parts: { index: number; item: RetainItem; content: string }[],
   usage: ExtractionUsage,
   ifExists: "replace" | "keep",
-): Promise<Map<number, string[]>> {
+): Promise<{ factIds: Map<number, string[]>; links: PendingLinks | null }> {
   const vis = visibilityColumns(visibility);
   const body = parts.map((p) => p.content).join("\n");
   const first = parts[0]!.item;
@@ -202,7 +250,7 @@ async function retainDocument(
       );
       return rows.length ? rows.flatMap((r) => (r.id ? [r.id] : [])) : null;
     });
-    if (existing) return new Map([[parts[0]!.index, existing]]);
+    if (existing) return { factIds: new Map([[parts[0]!.index, existing]]), links: null };
   }
 
   // Spec §7 step 6: the same document, retained again with nothing changed, costs no
@@ -219,7 +267,18 @@ async function retainDocument(
     // No row: new or changed. One row with a null id: unchanged, and it yielded no facts.
     return rows.length ? rows.flatMap((r) => (r.id ? [r.id] : [])) : null;
   });
-  if (parts.length === 1 && unchanged) return new Map([[parts[0]!.index, unchanged]]);
+  if (parts.length === 1 && unchanged) {
+    // Unchanged text keeps its facts; only a new origin is recorded.
+    await withScope(deps.pool, scope, SYSTEM, (tx) =>
+      tx.query(`UPDATE memory.memory_documents SET origin = $4::jsonb WHERE tenant_id = $1 AND bank_id = $2 AND id = $3 AND origin IS DISTINCT FROM $4::jsonb`, [
+        scope.tenantId,
+        scope.bankId,
+        documentId,
+        origin ? JSON.stringify(origin) : null,
+      ]),
+    );
+    return { factIds: new Map([[parts[0]!.index, unchanged]]), links: null };
+  }
 
   // Chunk every part; chunk indices are global within the document.
   const chunks: { itemIndex: number; text: string; index: number; total: number }[] = [];
@@ -293,12 +352,12 @@ async function retainDocument(
     );
     await replaceDocument(tx, scope, documentId);
     await tx.query(
-      `INSERT INTO memory.memory_documents (tenant_id, bank_id, id, original_text, content_hash, retain_params, metadata, tags, visibility, audience, owner_user_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+      `INSERT INTO memory.memory_documents (tenant_id, bank_id, id, original_text, content_hash, retain_params, metadata, tags, visibility, audience, owner_user_id, origin)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
        ON CONFLICT (tenant_id, bank_id, id) DO UPDATE SET
          original_text = EXCLUDED.original_text, content_hash = EXCLUDED.content_hash, retain_params = EXCLUDED.retain_params,
          metadata = EXCLUDED.metadata, tags = EXCLUDED.tags, visibility = EXCLUDED.visibility, audience = EXCLUDED.audience,
-         owner_user_id = EXCLUDED.owner_user_id, updated_at = now()`,
+         owner_user_id = EXCLUDED.owner_user_id, origin = EXCLUDED.origin, updated_at = now()`,
       [
         scope.tenantId,
         scope.bankId,
@@ -312,6 +371,7 @@ async function retainDocument(
         vis.visibility,
         vis.audience,
         vis.owner_user_id,
+        origin ? JSON.stringify(origin) : null,
       ],
     );
 
@@ -381,25 +441,22 @@ async function retainDocument(
     }
     await recordEntityStats(tx, scope, perFact);
 
-    const dated = facts.map((f) => ({ id: f.id, factType: f.factType, date: f.occurredStart ?? f.mentionedAt }));
-    await writeLinks(tx, scope, [
-      ...(await temporalLinks(tx, scope, dated)),
-      ...causalLinks(facts.map((f) => ({ id: f.id, causedBy: f.causedByGlobal }))),
-    ]);
+    // Causal links stay inside the document; temporal and semantic ones are the request's (writeDeferredLinks).
+    await writeLinks(tx, scope, causalLinks(facts.map((f) => ({ id: f.id, causedBy: f.causedByGlobal }))));
   });
-
-  // The final semantic pass, once everything above is committed (§13.2).
-  if (facts.length > 0) {
-    await withScope(deps.pool, scope, SYSTEM, async (tx) => {
-      const links = await semanticLinks(tx, scope, facts.map((f, i) => ({ id: f.id, factType: f.factType, embedding: vectors[i]! })));
-      await writeLinks(tx, scope, links);
-    });
-  }
 
   const out = new Map<number, string[]>();
   for (const f of facts) out.set(f.itemIndex, [...(out.get(f.itemIndex) ?? []), f.id]);
   for (const p of parts) if (!out.has(p.index)) out.set(p.index, []);
-  return out;
+  return {
+    factIds: out,
+    links: facts.length
+      ? {
+          dated: facts.map((f) => ({ id: f.id, factType: f.factType, date: f.occurredStart ?? f.mentionedAt })),
+          embedded: facts.map((f, i) => ({ id: f.id, factType: f.factType, embedding: vectors[i]! })),
+        }
+      : null,
+  };
 }
 
 /**

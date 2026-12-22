@@ -169,6 +169,11 @@ The **presenter** is per-run state:
 
 Non-list values read as empty. Aliases must never reach the caller or a stored page.
 
+**Ids in the answer text.** Unless `idsInAnswer` (request) or `reflectIdsInAnswer` (config) is
+true, the answer is for a person: every alias the presenter issued and every UUID is removed
+from the text, with the words that only named it and any bracket left empty. The ids stay in
+`basedOn`. With it true, aliases resolve to real ids and unseen UUIDs are scrubbed, as above.
+
 ## 9. Structured-output pass
 
 When `response_schema` is given and the answer is non-empty, run one extraction call (skill

@@ -41,6 +41,7 @@ import {
 } from "./fusion";
 import { isTagFilterActive, matchesTagFilter, validateTagFilter } from "./tags";
 import { analyzeQueryTime } from "./temporal-query";
+import { sameOrigin, type MemoryOrigin } from "../origin";
 import {
   DEFAULT_RECALL_SETTINGS,
   FACT_TYPES,
@@ -182,6 +183,7 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     chunkId: p.chunkId,
     tags: p.tags,
     metadata: p.metadata,
+    origins: [],
     ...(p.factType === "observation" ? { proofCount: p.proofCount ?? 1 } : {}),
     scores,
   };
@@ -477,6 +479,30 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       }),
     );
 
+    // Origins: each fact's document, or for an observation the documents of its readable sources.
+    const docsOf = (p: UnitPayload): string[] =>
+      p.factType === "observation" ? p.sourceMemoryIds.flatMap((id) => sources.get(id)?.documentId ?? []) : p.documentId ? [p.documentId] : [];
+    const originDocs = [...new Set(kept.flatMap((s) => docsOf(s.payload)))];
+    const originOf = new Map(
+      originDocs.length
+        ? (
+            await tx.query<{ id: string; origin: MemoryOrigin }>(
+              `SELECT id, origin FROM memory.memory_documents WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::text[]) AND origin IS NOT NULL`,
+              [scope.tenantId, scope.bankId, originDocs],
+            )
+          ).rows.map((r) => [r.id, r.origin])
+        : [],
+    );
+    const originsOf = (p: UnitPayload): MemoryOrigin[] => {
+      const out: MemoryOrigin[] = [];
+      for (const d of docsOf(p)) {
+        const o = originOf.get(d);
+        if (o && !out.some((x) => sameOrigin(x, o))) out.push(o);
+      }
+      return out;
+    };
+    for (const [i, s] of kept.entries()) facts[i]!.origins = originsOf(s.payload);
+
     // §12.4 source facts.
     let sourceFacts: Record<string, RecallFact> | undefined;
     let sourceFactsTruncated: boolean | undefined;
@@ -491,7 +517,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       sourceFacts = {};
       for (const id of keepIds) {
         const p = sources.get(id);
-        if (p) sourceFacts[id] = toFact(p, { final: 0, reranker: null, semantic: null, keyword: null });
+        if (p) sourceFacts[id] = { ...toFact(p, { final: 0, reranker: null, semantic: null, keyword: null }), origins: originsOf(p) };
       }
       const advertised = new Set(obs.flatMap((o) => o.payload.sourceMemoryIds));
       sourceFactsTruncated = [...advertised].some((id) => !(id in (sourceFacts ?? {})));
