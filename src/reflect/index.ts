@@ -61,6 +61,8 @@ export interface ReflectRequest extends TagFilter {
   /** Answer as sections (a knowledge page), not prose. */
   answerAsDocument?: boolean;
   applyAllDirectives?: boolean;
+  /** Keep memory ids in the answer text. Default: the bank's `reflectIdsInAnswer` (off). */
+  idsInAnswer?: boolean;
 }
 
 export interface DocumentSection {
@@ -416,9 +418,10 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       overLength = tokensOf(text) > request.maxTokens;
     }
 
-    // ── §8 aliases back to ids, unseen ids scrubbed ──
-    text = presenter.resolveProse(text);
-    if (document) document = { sections: document.sections.map((s) => ({ ...s, heading: presenter.resolveProse(s.heading), blocks: s.blocks.map((b) => presenter.resolveProse(b)) })) };
+    // ── §8 aliases back to ids, unseen ids scrubbed; or, for a person to read, no ids at all ──
+    const prose = (request.idsInAnswer ?? cfg.reflectIdsInAnswer) ? (t: string) => presenter.resolveProse(t) : (t: string) => presenter.stripIds(t);
+    text = prose(text);
+    if (document) document = { sections: document.sections.map((s) => ({ ...s, heading: prose(s.heading), blocks: s.blocks.map((b) => prose(b)) })) };
 
     // ── §8 citations: only what was retrieved, per kind ──
     const cite = (ids: string[], kind: "fact" | "observation" | "page") => ids.map((x) => presenter.resolve(x)).filter((id) => state.retrieved[kind].has(id));

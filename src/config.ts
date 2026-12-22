@@ -89,6 +89,8 @@ export const configSchema = z.object({
   reflectWallTimeoutSeconds: z.number().int().min(10).max(3600),
   /** Reasoning and writing temperature; −1 sends none (reasoning models). */
   reflectTemperature: z.number().min(-1).max(2),
+  /** Keep memory ids in a reflect answer's text. Off: an answer is for a person; the ids stay in `basedOn`. */
+  reflectIdsInAnswer: z.boolean(),
   /** Answer only in this language. Empty = the question's language. */
   llmOutputLanguage: z.string().max(100),
   // ── Mental models (spec/mental-models.md §4.3) ──
@@ -132,6 +134,7 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   reflectMaxContextTokens: 100_000,
   reflectWallTimeoutSeconds: 300,
   reflectTemperature: 0.9,
+  reflectIdsInAnswer: false,
   llmOutputLanguage: "",
   mentalModelMinRefreshIntervalSeconds: 0,
   enableTextSearch: true,

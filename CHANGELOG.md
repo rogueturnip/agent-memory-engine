@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reflect answers leave memory ids out of their text by default: an answer is for a person.
+  `reflectIdsInAnswer` (bank, tenant or global) or `idsInAnswer` on a request keeps them. The ids
+  are always in `basedOn`.
+
 ## 0.1.2
 
 - The first release from GitHub Actions: staged through npm trusted publishing, with provenance,

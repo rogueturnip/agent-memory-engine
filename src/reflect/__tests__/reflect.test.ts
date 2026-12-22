@@ -167,9 +167,24 @@ describe("visibility and ids", () => {
       call.toolChoice === "done"
         ? { toolCalls: [{ name: "done", args: { answer: `Closes at 9pm (see ${invented}).`, memory_ids: ["f1", "f99", invented] } }] }
         : obedient("")(call);
-    const out = await engine.reflect(scope, resident, { query: "When does the pool close?" });
+    // Ids kept in the text (idsInAnswer), so the scrub shows.
+    const out = await engine.reflect(scope, resident, { query: "When does the pool close?", idsInAnswer: true });
     expect(out.text).toBe("Closes at 9pm (see [unverified id]).");
     expect(out.basedOn.world.map((u) => u.text)).toEqual(["The pool closes at 9pm."]);
+  });
+
+  it("leaves ids out of the answer by default; the request or the bank can keep them; basedOn always has them", async () => {
+    const scope = fresh();
+    await remember(scope, ["The pool closes at 9pm."]);
+    policy = (call) =>
+      call.toolChoice === "done" ? { toolCalls: [{ name: "done", args: { answer: "Closes at 9pm (memory f1).", memory_ids: ["f1"] } }] } : obedient("")(call);
+    const plain = await engine.reflect(scope, resident, { query: "When does the pool close?" });
+    expect(plain.text).toBe("Closes at 9pm.");
+    const id = plain.basedOn.world[0]!.id;
+    expect((await engine.reflect(scope, resident, { query: "When does the pool close?", idsInAnswer: true })).text).toBe(`Closes at 9pm (memory ${id}).`);
+    await engine.banks.update(scope, { config: { reflectIdsInAnswer: true } });
+    expect((await engine.reflect(scope, resident, { query: "When does the pool close?" })).text).toBe(`Closes at 9pm (memory ${id}).`);
+    expect((await engine.reflect(scope, resident, { query: "When does the pool close?", idsInAnswer: false })).text).toBe("Closes at 9pm.");
   });
 });
 
