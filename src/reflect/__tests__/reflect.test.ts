@@ -253,6 +253,69 @@ describe("closing paths (§6)", () => {
     expect(out.basedOn.world).toHaveLength(1);
   });
 
+  it("a done call whose arguments are not valid JSON is asked again with the error", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let attempts = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") {
+        attempts++;
+        // A local model's slip: the closing brace of the string is missing.
+        return { toolCalls: [attempts === 1 ? { name: "done", rawInput: '{"answer": "Tuesdays}' } : { name: "done", args: { answer: "Tuesdays." } }] };
+      }
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(attempts).toBe(2);
+    expect(model.calls.at(-1)!.user.join("")).toMatch(/not valid JSON/);
+    expect(out.path).toBe("closing");
+    expect(out.text).toBe("Tuesdays.");
+  });
+
+  it("a provider that refuses the broken done call itself (Ollama) is treated the same way", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let attempts = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") {
+        // Both tries of the first attempt (the client retries once on its own), as a local model repeats a slip.
+        if (++attempts <= 2) throw new Error(`invalid arguments in call to tool "done": invalid character '}' looking for beginning of object key string`);
+        return { toolCalls: [{ name: "done", args: { answer: "Tuesdays." } }] };
+      }
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(attempts).toBe(3);
+    expect(out.text).toBe("Tuesdays.");
+  });
+
+  it("a done call that is never valid JSON falls back to a synthesis answer", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    policy = (call) => {
+      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", rawInput: '{"answer": "Tuesdays}' }] };
+      if (call.tools.length === 0) return "Trash goes out on Tuesdays.";
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(out.path).toBe("synthesis");
+    expect(out.text).toBe("Trash goes out on Tuesdays.");
+  });
+
+  it("an empty synthesis is written once more before the run fails", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let written = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") return "Tuesdays, I believe.";
+      if (call.tools.length === 0) return ++written === 1 ? "" : "Trash goes out on Tuesdays.";
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(written).toBe(2);
+    expect(out.text).toBe("Trash goes out on Tuesdays.");
+  });
+
   it("document mode: a bare section array is wrapped; a document that fails twice fails the run", async () => {
     const scope = fresh();
     await remember(scope, ["The clubhouse seats 40."]);

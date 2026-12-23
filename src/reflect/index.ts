@@ -488,6 +488,11 @@ interface ClosingInput {
 }
 
 /** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
+/** A tool call whose arguments did not parse, as a provider reports it. */
+const BAD_TOOL_JSON = /invalid arguments|could not be parsed|invalid character|unexpected (end|token)/i;
+const DONE_NOT_JSON =
+  'your done call\'s arguments were not valid JSON (for example a string missing its closing quote, or a quote inside a string not escaped as \\"). Call done again with one valid JSON object.';
+
 async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload | null> {
   const needsCompliance = c.directives.length > 0;
   const done = createTool({
@@ -525,18 +530,32 @@ async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload 
   for (let attempt = 0; attempt < 2 && !c.loop.done; attempt++) {
     const feedback = attempt > 0 ? (c.loop.doneError ?? undefined) : undefined;
     c.loop.doneError = null;
-    const out = await deps.reflector.generate(
-      [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.state.trace, c.opening, feedback) }],
-      {
-        toolsets: { memory: { done } as never },
-        maxSteps: 1,
-        toolChoice: { type: "tool", toolName: "done" },
-        abortSignal: c.signal,
-        modelSettings: { temperature: c.temperature, maxRetries: 1 },
-      } as never,
-    );
+    let out: unknown;
+    try {
+      out = await deps.reflector.generate(
+        [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.state.trace, c.opening, feedback) }],
+        {
+          toolsets: { memory: { done } as never },
+          maxSteps: 1,
+          toolChoice: { type: "tool", toolName: "done" },
+          abortSignal: c.signal,
+          modelSettings: { temperature: c.temperature, maxRetries: 1 },
+        } as never,
+      );
+    } catch (err) {
+      // A provider that parses tool calls itself (Ollama) refuses the call instead of passing it on.
+      if (c.signal.aborted || !BAD_TOOL_JSON.test(err instanceof Error ? err.message : String(err))) throw err;
+      c.loop.doneError = DONE_NOT_JSON;
+      continue;
+    }
     addUsage(c.usage, out);
-    if (!c.loop.done && !c.loop.doneError) break; // no `done` call at all: the provider will not produce it
+    if (!c.loop.done && !c.loop.doneError) {
+      // `done` was called but never ran: its arguments were not JSON (a smaller model's slip, like a
+      // string missing its closing quote). That is worth one re-ask, like any other field error.
+      const calledDone = ((out as { steps?: unknown[] }).steps ?? []).some((s) => toolNamesOf(s).includes("done"));
+      if (!calledDone) break; // no `done` call at all: the provider will not produce it
+      c.loop.doneError = DONE_NOT_JSON;
+    }
   }
   if (!c.loop.done && c.documentMode && c.loop.doneError) throw new ReflectError(`the document failed validation twice: ${c.loop.doneError}`);
   return c.loop.done;
@@ -610,6 +629,8 @@ async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: str
   let path: "synthesis" | "map-reduce" = "synthesis";
   if (chunks.length <= 1) {
     raw = await write("synthesis", chunks[0] ?? "");
+    // An empty reply is a slip, not an answer: one more try before the run fails for want of one.
+    if (!raw.trim()) raw = await write("synthesis", chunks[0] ?? "");
   } else {
     path = "map-reduce";
     const mapSkills = deps.skills.resolve("reflector", s.skillCtx("map")).preactivated;
@@ -624,7 +645,9 @@ async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: str
         return t === NO_CLAIMS ? "" : t;
       }),
     );
-    raw = await write("reduce", claims.filter(Boolean).map((c, i) => `### Claims ${i + 1}\n${c}`).join("\n\n"));
+    const reduce = claims.filter(Boolean).map((c, i) => `### Claims ${i + 1}\n${c}`).join("\n\n");
+    raw = await write("reduce", reduce);
+    if (!raw.trim()) raw = await write("reduce", reduce);
   }
   if (!s.documentMode) return { text: raw.trim(), document: null, path };
   const parsed = parseDocument(extractJson(raw));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChunkMessage, composeFactText, inferStart, isDegenerate, parseExtraction, sanitize, splitInHalf } from "../extract";
+import { buildChunkMessage, composeFactText, inferStart, isDegenerate, parseExtraction, salvageFacts, sanitize, splitInHalf } from "../extract";
 import { embeddingText, textSignals } from "../index";
 import { scoreCandidate, normaliseNames } from "../entities";
 
@@ -16,6 +16,29 @@ describe("parseExtraction (lenient)", () => {
       const out = parseExtraction(raw, ev);
       expect(out.kind === "facts" && out.facts.map((f) => f.text)).toEqual(["A"]);
     }
+  });
+
+  // A real reply from a 4B local model: the second fact's entities lose a closing quote.
+  const slipped =
+    '```json\n{"facts": [{"what": "The user re-watches Friends on HBO Max.", "fact_type": "world", "entities": ["user", "HBO Max"], "causal_relations": []}, ' +
+    '{"what": "The assistant recommended ten sitcoms.", "fact_type": "assistant", "entities": ["assistant", "\\"Friends\\"], "causal_relations": []}, ' +
+    '{"what": "The user liked the list.", "fact_type": "world", "entities": [], "causal_relations": [{"target_index": 0}]}]}\n```';
+
+  it("keeps the facts that parse when one fact of the reply is not valid JSON", () => {
+    expect(() => JSON.parse(slipped.replace(/```(json)?/g, ""))).toThrow();
+    const out = parseExtraction(slipped, ev);
+    expect(out.kind).toBe("facts");
+    if (out.kind !== "facts") return;
+    expect(out.facts.map((f) => f.text)).toEqual(["The user re-watches Friends on HBO Max.", "The user liked the list."]);
+    expect(out.unparseable).toBe(1);
+    expect(out.returned).toBe(3);
+    // The cause still points at the first fact, though the second was lost.
+    expect(out.facts[1]!.causedBy).toEqual([0]);
+  });
+
+  it("salvages a bare array too, and gives up when there is no list to salvage", () => {
+    expect(salvageFacts('[{"what": "A"}, {"what": "B}]')).toEqual([{ what: "A" }, null]);
+    expect(salvageFacts("no list here")).toBeNull();
   });
 
   it("reports a broken envelope instead of guessing", () => {

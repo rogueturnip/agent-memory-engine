@@ -1,4 +1,5 @@
 import type { ConsolidationStrategy, MemoryConfig, ObservationScopes } from "../config";
+import type { Speaker } from "../recall/types";
 import type { Visibility } from "../scope";
 
 /**
@@ -101,11 +102,14 @@ function visibilityKey(v: Visibility): string {
 }
 
 /**
- * The batch key: visibility first, then the scope shape and its scopes.
- * JSON-encoded so no tag value can forge a separator.
+ * The batch key: visibility first, then who said the facts, then the scope shape and its scopes.
+ * The person's words and the assistant's never share a call, so no observation merges what the
+ * person said with what the assistant suggested (a "$10 train, a friend said" folded into the
+ * assistant's fare table reads as one more estimate). JSON-encoded so no tag value can forge a
+ * separator.
  */
-export function batchKey(visibility: Visibility, resolved: ResolvedScopes): string {
-  return JSON.stringify([visibilityKey(visibility), resolved.shape, resolved.scopes]);
+export function batchKey(visibility: Visibility, speaker: Speaker, resolved: ResolvedScopes): string {
+  return JSON.stringify([visibilityKey(visibility), speaker, resolved.shape, resolved.scopes]);
 }
 
 /** One write scope: where an observation lives. The lock and the cap are per write scope. */

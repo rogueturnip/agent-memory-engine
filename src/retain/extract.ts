@@ -137,7 +137,42 @@ export function isDegenerate(text: string): boolean {
 
 export type ParseOutcome =
   | { kind: "envelope" }
-  | { kind: "facts"; facts: ExtractedFact[]; malformed: number; returned: number; keysSeen: string[] };
+  | { kind: "facts"; facts: ExtractedFact[]; malformed: number; returned: number; keysSeen: string[]; unparseable: number };
+
+/**
+ * The fact objects of a reply that is not valid JSON as a whole, each parsed on its own: a
+ * smaller model's one slip (a string missing its closing quote) then costs that fact, not every
+ * fact of the chunk. A fact that still doesn't parse is `null`, so positions (and the causes
+ * that point at them) are kept. Braces are counted without reading strings, because the slip
+ * is usually a broken string; a brace inside a fact's text is rare, and at worst loses that fact.
+ */
+export function salvageFacts(raw: string): (Record<string, unknown> | null)[] | null {
+  const key = raw.search(/"facts"\s*:\s*\[/);
+  const open = key >= 0 ? raw.indexOf("[", key) : raw.trimStart().startsWith("[") ? raw.indexOf("[") : -1;
+  if (open < 0) return null;
+  const out: (Record<string, unknown> | null)[] = [];
+  let depth = 0;
+  let start = -1;
+  for (let i = open + 1; i < raw.length; i++) {
+    const c = raw[i];
+    if (c === "{") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (c === "}" && depth > 0) {
+      depth--;
+      if (depth === 0 && start >= 0) {
+        try {
+          const v: unknown = JSON.parse(raw.slice(start, i + 1));
+          out.push(v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+        } catch {
+          out.push(null);
+        }
+        start = -1;
+      }
+    } else if (c === "]" && depth === 0) break;
+  }
+  return out.length > 0 ? out : null;
+}
 
 function stripFences(raw: string): string {
   const t = raw.trim();
@@ -157,7 +192,9 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
     try {
       parsed = JSON.parse(raw.slice(first, last + 1));
     } catch {
-      return { kind: "envelope" };
+      const salvaged = salvageFacts(raw);
+      if (!salvaged) return { kind: "envelope" };
+      parsed = { facts: salvaged };
     }
   }
 
@@ -167,14 +204,21 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
     list = (parsed as Record<string, unknown>)["facts"];
   } else return { kind: "envelope" };
 
-  const items = (list as unknown[]).filter((x): x is Record<string, unknown> => !!x && typeof x === "object" && !Array.isArray(x));
+  const entries = list as unknown[];
   const facts: ExtractedFact[] = [];
   const keysSeen = new Set<string>();
   let malformed = 0;
+  let unparseable = 0;
   // Positions in the model's list → positions in ours, for remapping causes.
   const kept = new Map<number, number>();
 
-  items.forEach((item, i) => {
+  entries.forEach((entry, i) => {
+    if (entry === null) {
+      unparseable++; // a salvaged fact that was not valid JSON on its own
+      return;
+    }
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const item = entry as Record<string, unknown>;
     Object.keys(item).forEach((k) => keysSeen.add(k));
     const textKey = ["what", "factual_core", "text"].find((k) => k in item);
     if (!textKey) {
@@ -219,7 +263,7 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
   // that pointed at a fact we rejected.
   for (const f of facts) f.causedBy = f.causedBy.flatMap((t) => (kept.has(t) ? [kept.get(t)!] : []));
 
-  return { kind: "facts", facts, malformed, returned: items.length, keysSeen: [...keysSeen] };
+  return { kind: "facts", facts, malformed, returned: entries.length, keysSeen: [...keysSeen], unparseable };
 }
 
 // ── The call, with repair turns and overflow splitting ────────────────────
@@ -238,9 +282,16 @@ interface ModelReply {
   usage?: { inputTokens?: number; outputTokens?: number };
 }
 
-async function ask(deps: ExtractDeps, messages: Message[]): Promise<ModelReply> {
+/**
+ * A repair turn runs warmer than the first try: at the first try's temperature a model tends to
+ * write the same reply again, slip included, however the repair is worded.
+ */
+const REPAIR_TEMPERATURE = 0.5;
+
+async function ask(deps: ExtractDeps, messages: Message[], attempt: number): Promise<ModelReply> {
+  const base = deps.temperature ?? 0.1;
   const out = (await deps.agent.generate(messages, {
-    modelSettings: { temperature: deps.temperature ?? 0.1 },
+    modelSettings: { temperature: attempt === 1 ? base : Math.max(base, REPAIR_TEMPERATURE) },
   })) as unknown as ModelReply;
   return out;
 }
@@ -256,7 +307,7 @@ async function extractOrSplit(deps: ExtractDeps, req: ChunkRequest, usage: Extra
   const messages: Message[] = [...system, { role: "user", content: buildChunkMessage(req) }];
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const reply = await ask(deps, messages);
+    const reply = await ask(deps, messages, attempt);
     usage.inputTokens += reply.usage?.inputTokens ?? 0;
     usage.outputTokens += reply.usage?.outputTokens ?? 0;
 
@@ -274,6 +325,18 @@ async function extractOrSplit(deps: ExtractDeps, req: ChunkRequest, usage: Extra
     }
 
     const usable = outcome.returned === 0 ? 1 : outcome.facts.length / outcome.returned;
+    if (outcome.unparseable > 0 && usable < 0.8 && !last) {
+      messages.push(
+        { role: "assistant", content: reply.text },
+        {
+          role: "user",
+          content:
+            `${outcome.unparseable} of your facts were not valid JSON, for example a string missing its closing quote, ` +
+            'or a quote inside a string that was not escaped as \\". Reply again with exactly one valid JSON object {"facts": [...]}.',
+        },
+      );
+      continue;
+    }
     if (outcome.malformed > 0 && usable < 0.8 && !last) {
       messages.push(
         { role: "assistant", content: reply.text },

@@ -54,6 +54,13 @@ describe("the prompt (§8)", () => {
     expect(buildConsolidationMessage({ ...base, remaining: 1 })).toContain("Only 1 new observation");
     expect(buildConsolidationMessage({ ...base, remaining: null })).not.toContain("## Capacity");
   });
+
+  it("tells the model when the facts are the assistant's own words, and only then", () => {
+    const base = { mission: "m", remaining: null, facts: [{ id: F1, text: "The assistant quoted a taxi at 20,000 yen", occurredStart: null, occurredEnd: null, mentionedAt: null }], pool: [], sourceFactsMaxTokens: 1, sourceFactsMaxTokensPerObservation: 1 };
+    expect(buildConsolidationMessage({ ...base, speaker: "assistant" })).toContain("what the assistant itself said");
+    expect(buildConsolidationMessage({ ...base, speaker: "person" })).not.toContain("## Whose words");
+    expect(buildConsolidationMessage(base)).not.toContain("## Whose words");
+  });
 });
 
 describe("parseConsolidation", () => {

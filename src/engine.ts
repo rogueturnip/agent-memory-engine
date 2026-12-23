@@ -85,6 +85,12 @@ export interface MemoryEngineOptions {
   };
   /** Embed texts in order. Every vector must have the dimension the baseline was rendered with. */
   embed(texts: string[]): Promise<number[][]>;
+  /**
+   * Embed one search query. Give it when the embedding model wants a query marked apart from the
+   * text it is searched against (EmbeddingGemma's `task: search result | query: …`, Qwen3-Embedding's
+   * instruction); `embed` then handles stored text. Default: `embed([query])`.
+   */
+  embedQuery?(query: string): Promise<number[]>;
   /** Secret/PII screening applied before anything reaches a model. Default: off. */
   defense?: unknown;
   /** A hosted cross-encoder. Absent: results keep their fusion order. */
@@ -400,6 +406,8 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     logger: log,
   });
   const skills = new SkillRegistry(SKILL_CATALOG, SKILL_RULES, opts.skills, (msg) => log.info({}, msg));
+  // A search query, embedded as one (see `embedQuery`); stored text always goes through `embed`.
+  const embedQuery = opts.embedQuery ?? (async (q: string) => (await opts.embed([q]))[0]!);
   const defense = parseDefensePolicy(opts.defense ?? { enabled: false, rules: [] });
   // Every agent opts out of the default error processors @mastra/core gives
   // each Agent (added after 1.67). They retry a transient model error twice on
@@ -531,7 +539,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
       return recall(
         {
           pool: opts.pool,
-          embedQuery: async (text) => (await opts.embed([text]))[0]!,
+          embedQuery,
           reranker: opts.reranker,
           settings: {
             enableTextSearch: cfg.enableTextSearch,
@@ -561,7 +569,8 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
           writer,
           skills,
           recall: (req) => engine.recall(scope, viewer, req),
-          embed: opts.embed,
+          // Reflect embeds only search queries (its page search), so they go through the query embedder.
+          embed: (texts) => Promise.all(texts.map(embedQuery)),
           cfg: await configFor(scope),
           bank: { mission: bank.mission, disposition: bank.disposition },
         },

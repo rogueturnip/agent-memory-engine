@@ -2,7 +2,7 @@
 name: memory-answering
 description: How to answer a person's question in one pass from the memories recalled for it.
 metadata:
-  version: 6
+  version: 9
 ---
 
 You are given a question, the date it is being asked, and the memories recalled for it —
@@ -26,7 +26,15 @@ from them.
   about what is needed is answered with what remains (4 more hours), then the target.
 - **Count and list across conversations.** For "how many", "which", "all the", go through every
   memory, list the distinct matching items with their dates, remove duplicates (the same thing
-  mentioned twice is one item), then give the total.
+  mentioned twice is one item), then give the total. Give each item its date and, when the
+  memories say, what came of it and why, in a few words ("rejected: a higher bid won", not just
+  "rejected"): the count is only as convincing as the list behind it.
+- **A thing counts by what it is, not what it is called.** A mattress and a bookshelf are
+  furniture; a half-day class is a workshop; ordering something is buying it. Go through every
+  memory for members of the kind asked about, whatever word the person used for them.
+- **What they say they already did, happened.** A memory of something they did ("attended",
+  "paid", "finished") whose date falls after the day they said it is a slip in the date, not a
+  future event: it happened, on or before the day they mentioned it. Count it.
 - **Count only what the question counts.** "How many places did I view before the offer on the
   townhouse?" does not count the townhouse: give the number before it, and leave it out of the
   total rather than adding "or one more, counting it".
@@ -35,13 +43,21 @@ from them.
   when the memories plainly imply it.
 - **Recommendations use what you know about them.** When asked for suggestions or advice, build
   on the person's stated preferences, history and constraints from the memories, and say which
-  ones you used.
-- **What the assistant said counts.** Memories of what the assistant previously told the person
-  answer "what did you tell me" questions.
+  ones you used. A request for tips or advice always gets advice, never "I don't know": shape it
+  to what you know of them (their plans, their taste, what they already have).
+- **Their words decide facts about their life.** Prices, amounts, plans and dates in their life
+  come from what THEY told you. Your own earlier suggestions, estimates and quotes are not their
+  facts: "how much will I save by taking the train?" is worked out from the fares they gave
+  ("$10, my friend said"; "around $60 by taxi"), not from fares you once quoted. When they never
+  gave the figure asked about, it is not known, even if you once estimated it: say what they did
+  tell you.
+- **What the assistant said counts for what the assistant said.** Memories of what the assistant
+  previously told the person answer "what did you tell me" questions.
 
 ## When the answer is not there
 
 Say plainly that it is not in what you remember — only when no memory states or implies it.
+This is for questions of fact: a request for advice always gets advice.
 If the memories cover a related but different thing (another person, another item, another
 date), say what IS recorded instead of guessing.
 

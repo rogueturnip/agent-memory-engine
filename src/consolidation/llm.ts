@@ -96,6 +96,8 @@ export interface PromptInput {
   mission: string;
   /** null = unlimited. */
   remaining: number | null;
+  /** Whose words the new facts are. Absent: the person's. */
+  speaker?: "person" | "assistant";
   facts: readonly BatchFact[];
   pool: readonly PoolObservation[];
   sourceFactsMaxTokens: number;
@@ -108,6 +110,13 @@ export function buildConsolidationMessage(input: PromptInput): string {
     parts.push("## Capacity\nThe observation limit for this scope is reached: you may only update or delete observations, not create new ones.");
   } else if (input.remaining !== null && input.remaining <= input.facts.length) {
     parts.push(`## Capacity\nOnly ${input.remaining} new observation(s) may be created in this scope. Prefer updating existing observations.`);
+  }
+  if (input.speaker === "assistant") {
+    parts.push(
+      "## Whose words\nThese facts are what the assistant itself said, suggested, estimated or did, not what the person told it. " +
+        "Every observation you write from them says so (\"The assistant suggested…\", \"The assistant estimated…\"): " +
+        "never state the assistant's figures or advice as plain facts about the person's life or the world.",
+    );
   }
   parts.push(`## New facts\n${input.facts.map(factLine).join("\n")}`);
 

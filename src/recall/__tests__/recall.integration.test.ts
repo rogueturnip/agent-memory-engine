@@ -271,9 +271,16 @@ describe("each arm finds what it should", () => {
     const w = r.trace?.window as { start: string; end: string };
     expect(w.start).toBe("2026-10-19T00:00:00.000Z");
     expect(w.end.startsWith("2026-10-25T23:59:59")).toBe(true);
+    // The same range comes back without a trace, for the answering model (dates worked out in code).
+    expect(r.timeWindow).toEqual(w);
     expect(ids(r)).toContain(temporal.e1);
     expect(ids(r)).toContain(temporal.tv); // reached by spreading
     expect(ids(r)).not.toContain(temporal.old);
+  });
+
+  it("a query that names no time returns no range", async () => {
+    const r = await recall(deps(), A("temporal"), resident, { query: "mower maintenance", queryTimestamp: "2026-10-26T12:00:00Z" });
+    expect(r.timeWindow).toBeUndefined();
   });
 
   it("observations: graph reaches an observation through its sources' shared entity", async () => {
@@ -291,6 +298,29 @@ describe("each arm finds what it should", () => {
     const fact = r.results.find((x) => x.type === "world");
     expect(fact, "the query found no plain fact to compare with").toBeDefined();
     expect(fact!.proofCount).toBeUndefined();
+  });
+});
+
+describe("who said it", () => {
+  it("a fact is the person's or the assistant's; an observation takes its sources', `both` when it merges them", async () => {
+    const s = A("speaker");
+    const u = await seed(s, async (tx) => {
+      const said = await unit(tx, s, { text: "The train from the airport is $10, a friend said", emb: vec(0.9) });
+      const quoted = await unit(tx, s, { text: "The assistant quoted a taxi from the airport at 20,000 yen", factType: "experience", emb: vec(0.9, 1) });
+      const theirs = await unit(tx, s, { text: "They take the train from the airport", factType: "observation", emb: vec(0.91), sources: [said] });
+      const mine = await unit(tx, s, { text: "Taxis from the airport are expensive", factType: "observation", emb: vec(0.91, 1), sources: [quoted] });
+      const mixed = await unit(tx, s, { text: "Getting from the airport: a $10 train, or a taxi", factType: "observation", emb: vec(0.92), sources: [said, quoted] });
+      return { said, quoted, theirs, mine, mixed };
+    });
+    const r = await recall(deps(), s, resident, { query: "airport", types: ["world", "experience", "observation"], preferObservations: false });
+    const speaker = new Map(r.results.map((x) => [x.id, x.speaker]));
+    expect(Object.fromEntries(Object.entries(u).map(([k, id]) => [k, speaker.get(id)]))).toEqual({
+      said: "person",
+      quoted: "assistant",
+      theirs: "person",
+      mine: "assistant",
+      mixed: "both",
+    });
   });
 });
 

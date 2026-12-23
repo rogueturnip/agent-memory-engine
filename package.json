@@ -86,6 +86,7 @@
     "@electric-sql/pglite": "0.5.10",
     "@electric-sql/pglite-pgvector": "0.0.11",
     "@eslint/js": "^10.0.1",
+    "@huggingface/transformers": "^4.3.2",
     "@mastra/core": "1.91.0",
     "@mastra/libsql": "1.35.1",
     "@mastra/memory": "1.45.0",

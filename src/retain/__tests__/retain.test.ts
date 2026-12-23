@@ -255,4 +255,15 @@ describe("retain", () => {
     await expect(retain(broken.deps, freshScope(), SYSTEM, { items: [{ content: "x" }] })).rejects.toThrow(/facts/);
     expect(broken.calls).toHaveLength(4);
   });
+
+  it("asks again, warmer, when most facts of a reply are not valid JSON", async () => {
+    // At the first try's temperature this model repeats its slip; on a warmer repair turn it doesn't.
+    const slip = '{"facts": [{"what": "Gym opens at 6am", "fact_type": "world", "entities": ["\\"Gym\\"]}]}';
+    const model = deps((call) => ((call.temperature ?? 0) < 0.5 ? slip : facts({ what: "Gym opens at 6am", fact_type: "world", entities: [] })));
+    const out = await retain(model.deps, freshScope(), SYSTEM, { items: [{ content: "gym" }] });
+    expect(out.items[0]!.factIds).toHaveLength(1);
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1]!.temperature).toBe(0.5);
+    expect(model.calls[1]!.user.at(-1)).toMatch(/not valid JSON/);
+  });
 });
