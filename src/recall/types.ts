@@ -178,6 +178,8 @@ export interface RecallSettings {
   enableReranking: boolean;
   /** Default for §11 when the request leaves it null. */
   recallPreferObservations: boolean;
+  /** §11.1: each speaker's least share of every prefix of the ranking, 0 to 0.5; 0 turns it off. */
+  recallSpeakerMinShare: number;
   recallBudgetFunction: "fixed" | "adaptive";
   budgetFixed: Record<Budget, number>;
   budgetAdaptiveRatio: Record<Budget, number>;
@@ -205,6 +207,7 @@ export const DEFAULT_RECALL_SETTINGS: RecallSettings = {
   enableTemporalRetrieval: true,
   enableReranking: true,
   recallPreferObservations: true,
+  recallSpeakerMinShare: 0.25,
   recallBudgetFunction: "fixed",
   budgetFixed: { low: 100, mid: 300, high: 1000 },
   budgetAdaptiveRatio: { low: 0.025, mid: 0.075, high: 0.25 },

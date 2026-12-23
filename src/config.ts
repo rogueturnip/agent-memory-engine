@@ -107,6 +107,8 @@ export const configSchema = z.object({
   enableReranking: z.boolean(),
   /** Prefer consolidated observations over the raw facts they summarise. */
   recallPreferObservations: z.boolean(),
+  /** Each speaker's least share of recall's ranking while it has results: neither crowds out the other. 0 turns it off. */
+  recallSpeakerMinShare: z.number().min(0).max(0.5),
   /** How the budget level becomes a row count: fixed numbers, or a share of max_tokens. */
   recallBudgetFunction: z.enum(["fixed", "adaptive"]),
 });
@@ -142,6 +144,7 @@ export const DEFAULT_CONFIG: MemoryConfig = {
   enableTemporalRetrieval: true,
   enableReranking: true,
   recallPreferObservations: true,
+  recallSpeakerMinShare: 0.25,
   recallBudgetFunction: "fixed",
 };
 

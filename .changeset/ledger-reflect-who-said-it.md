@@ -11,7 +11,11 @@ One new migration: `0010_tally`. Apply it before deploying this version.
   measured from the model's own steps, never under 20% of the limit. Before answering that something
   is not recorded, reflect reads the words the closest memories came from and answers again: a
   small extracting model keeps a statement's gist and drops its detail, and the detail is in the
-  turn beside the memory. On LongMemEval questions no
+  turn beside the memory.
+- **Neither speaker crowds out the other in recall.** An assistant's long replies yield many facts and
+  a person's short turns few, so the assistant's could fill every result. Every prefix of recall's
+  ranking now holds at least a quarter of each speaker's facts while that speaker has any left
+  (bank setting `recall_speaker_min_share`, default 0.25; 0 turns it off). On LongMemEval questions no
   tuning used, with a local Gemma 4 26B, reflect for every question went from 55–65% to 88–90%,
   graded by Qwen3-32B.
 - **A counting ledger.** A fact can carry a tally: the one countable thing it records (kind, item,

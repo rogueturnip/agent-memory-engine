@@ -26,6 +26,7 @@ import {
   interleave,
   normaliseScores,
   passthroughBase,
+  balanceSpeakers,
   preferObservations,
   prepareLists,
   proofNorm,
@@ -405,6 +406,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   if (prefer && types.includes("observation") && (types.includes("world") || types.includes("experience"))) {
     scored = preferObservations(scored, 2 * B);
   }
+  scored = balanceSpeakers(scored, settings.recallSpeakerMinShare);
   scored = scored.slice(0, 2 * B);
 
   const include = request.include ?? {};

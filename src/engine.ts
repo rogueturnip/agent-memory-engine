@@ -566,6 +566,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
             enableTemporalRetrieval: cfg.enableTemporalRetrieval,
             enableReranking: cfg.enableReranking,
             recallPreferObservations: cfg.recallPreferObservations,
+            recallSpeakerMinShare: cfg.recallSpeakerMinShare,
             recallBudgetFunction: cfg.recallBudgetFunction,
             textSearchConfig: opts.textSearchConfig ?? "english",
           },

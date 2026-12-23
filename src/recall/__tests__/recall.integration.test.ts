@@ -324,6 +324,30 @@ describe("who said it", () => {
   });
 });
 
+describe("neither speaker crowds out the other", () => {
+  // The assistant's long replies became many facts closer to the query than the person's one.
+  async function talkative() {
+    const s = A("talkative");
+    const said = await seed(s, async (tx) => {
+      for (let i = 0; i < 8; i++) await unit(tx, s, { text: `The assistant suggested painting tip ${i}`, factType: "experience", emb: vec(0.95 - i / 100) });
+      return unit(tx, s, { text: "They follow flower artists on Instagram for ideas", emb: vec(0.6, 2) });
+    });
+    return { s, said };
+  }
+
+  it("the person's own fact makes a small cut", async () => {
+    const { s, said } = await talkative();
+    const r = await recall(deps({ budgetFixed: { low: 2, mid: 2, high: 2 } }), s, resident, { query: "painting inspiration", types: ["world", "experience"] });
+    expect(r.results.map((x) => x.id)).toContain(said);
+  });
+
+  it("turned off, the assistant's facts fill it", async () => {
+    const { s, said } = await talkative();
+    const r = await recall(deps({ budgetFixed: { low: 2, mid: 2, high: 2 }, recallSpeakerMinShare: 0 }), s, resident, { query: "painting inspiration", types: ["world", "experience"] });
+    expect(r.results.map((x) => x.id)).not.toContain(said);
+  });
+});
+
 describe("fusion and reranking", () => {
   it("RRF puts a row found by two arms above rows found by one", async () => {
     const r = await recall(deps({ enableGraphRetrieval: false, enableTemporalRetrieval: false }), A("rrf"), resident, {

@@ -3,6 +3,7 @@ import { countTokens } from "../../tokens";
 import { mergeGraph, pickEntryPoints, proximity, selectTerms, tokenizeQuery, tsqueryText, type DatedRow } from "../arms";
 import {
   applyFloors,
+  balanceSpeakers,
   budgetChunks,
   budgetFacts,
   budgetSourceFacts,
@@ -174,6 +175,33 @@ function scored(p: UnitPayload, final: number, reranker: number | null = null): 
     final,
   };
 }
+
+describe("§11.1 neither speaker crowds out the other", () => {
+  const ids = (rows: ReturnType<typeof balanceSpeakers>) => rows.map((r) => r.payload.id).join(" ");
+  // Six assistant facts ranked above the person's two, and an observation.
+  const rows = [
+    ...["a1", "a2", "a3", "a4", "a5", "a6"].map((id, i) => scored(payload(id, "experience"), 1 - i / 100)),
+    scored(payload("o1", "observation"), 0.5),
+    scored(payload("p1", "world"), 0.4),
+    scored(payload("p2", "world"), 0.3),
+  ];
+
+  it("every prefix holds a quarter of each speaker while it has facts left", () => {
+    expect(ids(balanceSpeakers(rows, 0.25))).toBe("a1 a2 a3 p1 a4 a5 a6 p2 o1");
+  });
+
+  it("keeps the ranking's order inside each speaker, and loses nothing", () => {
+    const out = balanceSpeakers(rows, 0.5);
+    expect(ids(out)).toBe("a1 p1 a2 p2 a3 a4 a5 a6 o1");
+    expect(out).toHaveLength(rows.length);
+  });
+
+  it("changes nothing when one speaker has no facts, or when it is off", () => {
+    const one = rows.filter((r) => r.payload.factType !== "world");
+    expect(ids(balanceSpeakers(one, 0.25))).toBe(ids(one));
+    expect(ids(balanceSpeakers(rows, 0))).toBe(ids(rows));
+  });
+});
 
 describe("§10 floors and §11 prefer-observations", () => {
   it("floors are inclusive and AND-ed", () => {
