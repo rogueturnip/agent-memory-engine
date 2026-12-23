@@ -4,7 +4,8 @@ import type { SqlPool, Tx } from "../db";
 import { withScope } from "../db";
 import { vectorLiteral } from "../recall/arms";
 import { matchesTagFilter } from "../recall/tags";
-import { sourceExcerpts } from "../recall/render";
+import { isCoarseRange } from "../recall/fusion";
+import { formatDay, sourceExcerpts, span } from "../recall/render";
 import type { RecallChunk, RecallFact, RecallRequest, RecallResult, TagFilter } from "../recall/types";
 import { describeOrigin } from "../origin";
 import type { MemoryScope, Viewer } from "../scope";
@@ -84,6 +85,8 @@ export interface ToolContext {
   /** Clamp a token argument to [1000, ceiling]. */
   tokenCeiling(): number;
   excludedMentalModels: ReadonlySet<string>;
+  /** The asking date: "today" for `between`. */
+  asOf: Date;
   /** The ledger (engine.tally) as this viewer: the counted rows and the arithmetic, or "" when none count. */
   count?(question: string): Promise<string>;
   /** Called with a page search's hits; a returned line is added to the result as guidance (§4 release). */
@@ -327,6 +330,43 @@ export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
     });
   }
 
+  if (offered.has("between")) {
+    tools["between"] = createTool({
+      id: "between",
+      description:
+        "How long between two things: days, weeks and months, counted in code. Give each as a memory's id (its date is used) or a date (YYYY-MM-DD); leave `to` out to count to today. Use it for every \"how many days/weeks/months\" and \"how long ago\" instead of working it out.",
+      inputSchema: loose({ from: z.string().optional(), to: z.string().optional(), reason }),
+      execute: (async (input: { from?: unknown; to?: unknown }) =>
+        traced(ctx, "between", input as Record<string, unknown>, async () => {
+          const when = (v: unknown): { date: Date; label: string; rough: boolean } | { error: string } => {
+            if (v === undefined || v === null || v === "") return { date: ctx.asOf, label: "today", rough: false };
+            if (typeof v !== "string") return { error: "from and to are memory ids or dates (YYYY-MM-DD)" };
+            if (/^\d{4}-\d{2}-\d{2}$/.test(v.trim())) {
+              const d = new Date(`${v.trim()}T00:00:00Z`);
+              return Number.isNaN(d.getTime()) ? { error: `${v} is not a date` } : { date: d, label: v.trim(), rough: false };
+            }
+            const id = ctx.presenter.resolve(v.trim());
+            const hit = ctx.state.evidence.get(id);
+            if (!hit) return { error: `${v} is not a memory you found: give a found memory's id or a date` };
+            const start = hit.fact.occurredStart ? new Date(hit.fact.occurredStart) : null;
+            const said = hit.fact.mentionedAt ? new Date(hit.fact.mentionedAt) : null;
+            const date = start ?? said;
+            if (!date) return { error: `${v} has no date` };
+            const rough = start ? isCoarseRange(start, hit.fact.occurredEnd ? new Date(hit.fact.occurredEnd) : null) : false;
+            return { date, label: `${hit.alias}${start ? "" : " (when it was said)"}`, rough };
+          };
+          const a = when(input.from === undefined ? undefined : input.from);
+          if ("error" in a) return a;
+          if (input.from === undefined || input.from === "") return { error: "from is required" };
+          const b = when(input.to);
+          if ("error" in b) return b;
+          const rough = a.rough || b.rough ? " Only the month or year of one is known, so the day count is approximate." : "";
+          const text = `From ${a.label} to ${b.label}: ${span(a.date, b.date)}.${rough}`;
+          return { raw: { text, from: formatDay(a.date), to: formatDay(b.date) }, shown: text };
+        })) as never,
+    });
+  }
+
   if (offered.has("search_mental_models")) {
     tools["search_mental_models"] = createTool({
       id: "search_mental_models",
@@ -429,7 +469,7 @@ async function searchPages(ctx: ToolContext, vec: string, limit: number): Promis
 
 /** Which tools this request may use (§2: a tool is offered only when it is usable). */
 export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "excludedMentalModels">, opts: { observations: boolean; ledger?: boolean }): Promise<Set<string>> {
-  const out = new Set<string>(["recall"]);
+  const out = new Set<string>(["recall", "between"]);
   if (opts.observations) out.add("search_observations");
   const { pages, docs, tallies } = await withScope(ctx.pool, ctx.scope, ctx.viewer, async (tx) => ({
     // Offered only when something countable is recorded: a tool that can only say "nothing" is a distraction.

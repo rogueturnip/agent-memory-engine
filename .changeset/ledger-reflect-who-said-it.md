@@ -15,7 +15,10 @@ One new migration: `0010_tally`. Apply it before deploying this version.
 - **Neither speaker crowds out the other in recall.** An assistant's long replies yield many facts and
   a person's short turns few, so the assistant's could fill every result. Every prefix of recall's
   ranking now holds at least a quarter of each speaker's facts while that speaker has any left
-  (bank setting `recall_speaker_min_share`, default 0.25; 0 turns it off). On LongMemEval questions no
+  (bank setting `recall_speaker_min_share`, default 0.25; 0 turns it off).
+- **`between`: time gaps counted in code.** Reflect has a new tool for "how many days, weeks or
+  months": the model names two found memories (or a date, or today) and code counts the gap,
+  as the ledger counts things. Small models get calendar arithmetic wrong when they do it. On LongMemEval questions no
   tuning used, with a local Gemma 4 26B, reflect for every question went from 55–65% to 88–90%,
   graded by Qwen3-32B.
 - **A counting ledger.** A fact can carry a tally: the one countable thing it records (kind, item,

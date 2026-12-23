@@ -498,6 +498,48 @@ describe("answering from what was found", () => {
     });
   });
 
+  // Small models get calendar arithmetic wrong ("February 26 → March 19 = 26 days"). The model
+  // picks the two memories; code counts the gap, and the count is in what the answer reads.
+  describe("between: how long between two things, counted in code", () => {
+    async function twoDated(scope: MemoryScope) {
+      const [holi, mass] = await remember(scope, ["The resident celebrated Holi with friends.", "The resident went to Sunday mass at St. Mary's Church."]);
+      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [holi, "2023-02-26T00:00:00Z"]);
+      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [mass, "2023-03-19T00:00:00Z"]);
+    }
+    const aliases = (call: ScriptedCall) => [...new Set([...JSON.stringify(call.toolResults).matchAll(/\\?"id\\?":\\?"(f\d+)/g)].map((m) => m[1]!))];
+
+    it("counts the days between two found memories, and the answer reads the count", async () => {
+      const scope = fresh();
+      await twoDated(scope);
+      let asked = false;
+      policy = (call) => {
+        if (call.toolChoice === "required" && !asked) {
+          asked = true;
+          const [a, b] = aliases(call);
+          return { toolCalls: [{ name: "between", args: { from: a, to: b } }] };
+        }
+        return obedient("21 days.")(call);
+      };
+      await engine.reflect(scope, resident, { query: "How many days between Holi and the Sunday mass?" });
+      const done = model.calls.find((c) => c.toolChoice === "done")!.user.join("\n");
+      expect(done).toContain("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days");
+    });
+
+    it("refuses an id it never found, and a non-date, back to the model", async () => {
+      const scope = fresh();
+      await twoDated(scope);
+      let step = 0;
+      policy = (call) => {
+        if (call.toolChoice === "required" && step < 2) return { toolCalls: [{ name: "between", args: step++ === 0 ? { from: "f99" } : { from: "March 3rd" } }] };
+        return obedient("x")(call);
+      };
+      await engine.reflect(scope, resident, { query: "How long ago was Holi?" });
+      const errors = model.calls.flatMap((c) => c.toolResults).filter((r) => r.toolName === "between").map((r) => JSON.stringify(r.output));
+      expect(errors.some((e) => e.includes("f99 is not a memory you found"))).toBe(true);
+      expect(errors.some((e) => e.includes("March 3rd is not a memory you found"))).toBe(true);
+    });
+  });
+
   it("each search result says who said it", async () => {
     const scope = fresh();
     const [taxi] = await remember(scope, ["The taxi from the airport costs about $60."]);

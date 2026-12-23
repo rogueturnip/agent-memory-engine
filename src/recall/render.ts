@@ -49,6 +49,29 @@ export function daysFrom(day: Date, asOf: Date): string {
 }
 
 /**
+ * The time between two days, counted in code: "Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days
+ * (3 weeks); 22 counting both days". Weeks and months are given whole with what is left over, and
+ * months are calendar months ("1 month and 21 days"), so a model never divides or carries itself.
+ * A small model writes "February 26 → March 19 = 26 days" when left to do it.
+ */
+export function span(from: Date, to: Date): string {
+  const [a, b] = from.getTime() <= to.getTime() ? [from, to] : [to, from];
+  const days = Math.floor(b.getTime() / DAY_MS) - Math.floor(a.getTime() / DAY_MS);
+  const plural = (n: number, unit: string) => `${n} ${unit}${n === 1 ? "" : "s"}`;
+  const parts = [plural(days, "day")];
+  if (days >= 7) parts.push(days % 7 ? `${plural(Math.floor(days / 7), "week")} and ${plural(days % 7, "day")}` : plural(days / 7, "week"));
+  let months = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + (b.getUTCMonth() - a.getUTCMonth());
+  if (b.getUTCDate() < a.getUTCDate()) months--;
+  if (months >= 1) {
+    const anchor = new Date(Date.UTC(a.getUTCFullYear(), a.getUTCMonth() + months, a.getUTCDate()));
+    const rest = Math.floor(b.getTime() / DAY_MS) - Math.floor(anchor.getTime() / DAY_MS);
+    parts.push(rest ? `${plural(months, "month")} and ${plural(rest, "day")}` : plural(months, "month"));
+  }
+  const order = from.getTime() <= to.getTime() ? `${formatDay(a)} → ${formatDay(b)}` : `${formatDay(b)} back to ${formatDay(a)}`;
+  return `${order}: ${parts[0]}${parts.length > 1 ? ` (${parts.slice(1).join("; ")})` : ""}; ${days + 1} counting both days`;
+}
+
+/**
  * The time range a question names, as a line above the memories: the range was worked out in
  * code (see `RecallResult.timeWindow`), so the model only has to compare dates, not compute them.
  */

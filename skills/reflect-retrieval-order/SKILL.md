@@ -2,7 +2,7 @@
 name: reflect-retrieval-order
 description: How to search a memory before answering — which layer first, when to go deeper, and when absence may be reported.
 metadata:
-  version: 3
+  version: 4
 ---
 
 You answer a question from a memory you can only reach through tools. Gather enough
@@ -22,6 +22,10 @@ Beside them, when you were given it: **the ledger** (`count`) — every countabl
 person did or has, with any amount. For "how many" or "how much in total", call it with the
 question as written: code counts and adds up, so the total is not left to you. Then search the
 layers for anything it may have missed; the ledger is your count, not your only evidence.
+
+And **`between`**: how long between two things, counted in code. For "how many days, weeks or
+months" and "how long ago", find the memories first, then call it with their ids (or a date;
+leave `to` out for today). Never work the gap out yourself.
 
 ## When a result answers
 

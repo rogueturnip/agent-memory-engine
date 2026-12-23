@@ -324,6 +324,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         // Relative dates in a search ("last month") resolve against the asking time, not the wall clock.
         recall: (req) => deps.recall({ ...req, queryTimestamp: now.toISOString() }),
         embed: deps.embed,
+        asOf: now,
         ...(deps.count ? { count: (q: string) => deps.count!(q, now) } : {}),
         filters: { ...filter, types: request.types, createdAfter: request.createdAfter, createdBefore: request.createdBefore },
         defaults: { ...TOOL_DEFAULTS, ...request.toolDefaults },

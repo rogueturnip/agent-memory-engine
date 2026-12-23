@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chronological, daysFrom, memoryDate, memoryLine, memoryLines, memorySections, sourceExcerpts, timeWindowLine } from "../render";
+import { span, chronological, daysFrom, memoryDate, memoryLine, memoryLines, memorySections, sourceExcerpts, timeWindowLine } from "../render";
 import type { RecallChunk, RecallFact } from "../types";
 
 const f = (occurredStart: string | null, mentionedAt: string | null, occurredEnd: string | null = null, text = "x") => ({ text, occurredStart, occurredEnd, mentionedAt });
@@ -194,5 +194,18 @@ describe("sourceExcerpts", () => {
       "Conversation of Sun, Jan 1, 2023:\nThe lease ends on June 30.",
     );
     expect(sourceExcerpts([], chunks)).toBe("");
+  });
+});
+
+describe("span: the time between two days, counted in code", () => {
+  const d = (iso: string) => new Date(`${iso}T00:00:00Z`);
+  it("days, whole weeks and calendar months with what is left over", () => {
+    expect(span(d("2023-02-26"), d("2023-03-19"))).toBe("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days");
+    expect(span(d("2023-01-19"), d("2023-04-10"))).toBe("Thu, Jan 19, 2023 → Mon, Apr 10, 2023: 81 days (11 weeks and 4 days; 2 months and 22 days); 82 counting both days");
+    expect(span(d("2023-03-20"), d("2023-03-27"))).toBe("Mon, Mar 20, 2023 → Mon, Mar 27, 2023: 7 days (1 week); 8 counting both days");
+  });
+  it("short gaps and a later day given first", () => {
+    expect(span(d("2023-05-01"), d("2023-05-02"))).toBe("Mon, May 1, 2023 → Tue, May 2, 2023: 1 day; 2 counting both days");
+    expect(span(d("2023-05-02"), d("2023-05-01"))).toBe("Tue, May 2, 2023 back to Mon, May 1, 2023: 1 day; 2 counting both days");
   });
 });
