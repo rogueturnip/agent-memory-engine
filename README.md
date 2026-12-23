@@ -793,9 +793,10 @@ to `MIGRATIONS`, never edit one that shipped.
 A pull request that changes what the package does carries a changeset: run `bunx changeset`,
 pick the bump, and write the note a host will read (CI asks for one when `src/`, `skills/` or the
 dependencies change). Nobody edits the version or `CHANGELOG.md` by hand. On `main`, the release
-workflow keeps a "Version packages" pull request open with the next version and its notes;
-merging it tags the release, creates the GitHub Release from the CHANGELOG, and stages the npm
-publish, which a maintainer approves with 2FA (`npm stage approve`).
+workflow keeps a "Version packages" pull request open with the next version and its notes.
+Merging it starts the publish, which waits for a maintainer to approve it in GitHub; then it
+publishes to npm with provenance, tags the release, and creates the GitHub Release from the
+CHANGELOG.
 
 ## License
 
