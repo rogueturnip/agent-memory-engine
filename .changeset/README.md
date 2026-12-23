@@ -9,3 +9,5 @@ workflow keeps a "Version packages" pull request open with the next version and 
 Merging it starts the publish job, which waits for a maintainer to approve it in GitHub (the run's
 "Review deployments" button; the "npm" environment). Once approved, it publishes to npm with
 provenance, tags the release, and creates the GitHub Release from the CHANGELOG.
+
+The whole flow, step by step, is in [RELEASING.md](../RELEASING.md).

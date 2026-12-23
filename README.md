@@ -796,7 +796,8 @@ dependencies change). Nobody edits the version or `CHANGELOG.md` by hand. On `ma
 workflow keeps a "Version packages" pull request open with the next version and its notes.
 Merging it starts the publish, which waits for a maintainer to approve it in GitHub; then it
 publishes to npm with provenance, tags the release, and creates the GitHub Release from the
-CHANGELOG.
+CHANGELOG. Every step, the one-time setup and what to do when something fails are in
+[RELEASING.md](RELEASING.md).
 
 ## License
 
