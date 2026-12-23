@@ -36,10 +36,9 @@ const judge: JudgeCall = async (prompt) => {
       model,
       stream: false,
       think: false,
-      messages: [
-        { role: "system", content: "You are a strict grader." },
-        { role: "user", content: prompt },
-      ],
+      // LongMemEval's prompt alone, as the reference judge gets it. A "strict grader" system line
+      // made Qwen3-32B answer "No" to right answers ("4" for 4 pieces of furniture).
+      messages: [{ role: "user", content: prompt }],
       options: { temperature: JUDGE_SETTINGS.temperature, num_predict: JUDGE_SETTINGS.maxTokens },
     }),
     timeout: false,
