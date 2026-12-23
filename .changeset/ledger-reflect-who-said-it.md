@@ -8,7 +8,10 @@ One new migration: `0010_tally`. Apply it before deploying this version.
   the answer once, from that evidence. Each memory appears once, oldest first, dated and headed by
   who said it. Reflect follows the same answering rules as a one-pass answer: advice is always
   given, and a figure the person never gave is not known. The time kept for the answer is
-  measured from the model's own steps, never under 20% of the limit. On LongMemEval questions no
+  measured from the model's own steps, never under 20% of the limit. Before answering that something
+  is not recorded, reflect reads the words the closest memories came from and answers again: a
+  small extracting model keeps a statement's gist and drops its detail, and the detail is in the
+  turn beside the memory. On LongMemEval questions no
   tuning used, with a local Gemma 4 26B, reflect for every question went from 55–65% to 88–90%,
   graded by Qwen3-32B.
 - **A counting ledger.** A fact can carry a tally: the one countable thing it records (kind, item,

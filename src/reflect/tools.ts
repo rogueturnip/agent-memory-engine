@@ -4,7 +4,8 @@ import type { SqlPool, Tx } from "../db";
 import { withScope } from "../db";
 import { vectorLiteral } from "../recall/arms";
 import { matchesTagFilter } from "../recall/tags";
-import type { RecallFact, RecallRequest, RecallResult, TagFilter } from "../recall/types";
+import { sourceExcerpts } from "../recall/render";
+import type { RecallChunk, RecallFact, RecallRequest, RecallResult, TagFilter } from "../recall/types";
 import { describeOrigin } from "../origin";
 import type { MemoryScope, Viewer } from "../scope";
 import { prune, shortTime, type IdKind, type Presenter } from "./presenter";
@@ -151,6 +152,45 @@ async function traced(ctx: ToolContext, tool: string, args: Record<string, unkno
 const reason = z.string().optional().describe("Why you are calling this (for the trace only).");
 // Loose schemas on purpose: a bad argument must come back to the model as {error}, which we decide, not a validation exception.
 const loose = <T extends z.ZodRawShape>(shape: T) => z.object(shape).passthrough();
+
+/** How many of the closest memories are read in the words they came from before an answer of "not recorded". */
+export const VERIFY_MEMORIES = 8;
+
+/**
+ * The words the closest found memories came from: for each of the first `VERIFY_MEMORIES`
+ * memories found (an observation through the facts it was built from), the turn it was taken
+ * from and one either side, by speaker, one block per conversation. Read as the viewer, so a
+ * turn they may not see never appears. Empty when none has stored text.
+ *
+ * A small extracting model keeps the gist of a statement and drops its detail (how long to leave
+ * a mixture on, which chords, a person's title), so "nothing recorded" is often wrong: the detail
+ * is in the conversation, beside a memory that was found.
+ */
+export async function wordsAroundFound(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "state">): Promise<string> {
+  const closest = [...ctx.state.evidence.values()].slice(0, VERIFY_MEMORIES).map((e) => e.fact);
+  const lookup = closest.filter((f) => !f.chunkId).flatMap((f) => (f.sourceFactIds ?? []).slice(0, 3));
+  const rows = await run(ctx as ToolContext, async (tx) => {
+    const sources = lookup.length
+      ? (await tx.query<{ id: string; text: string; chunk_id: string | null; mentioned_at: Date | null }>(
+          `SELECT id, text, chunk_id, mentioned_at FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[])`,
+          [ctx.scope.tenantId, ctx.scope.bankId, lookup],
+        )).rows
+      : [];
+    const chunkIds = [...new Set([...closest.map((f) => f.chunkId), ...sources.map((s) => s.chunk_id)].filter((c): c is string => !!c))];
+    const chunks = chunkIds.length
+      ? (await tx.query<{ chunk_id: string; document_id: string; chunk_index: number; chunk_text: string }>(
+          `SELECT chunk_id, document_id, chunk_index, chunk_text FROM memory.memory_chunks WHERE tenant_id = $1 AND bank_id = $2 AND chunk_id = ANY ($3::text[])`,
+          [ctx.scope.tenantId, ctx.scope.bankId, chunkIds],
+        )).rows
+      : [];
+    return { sources, chunks };
+  });
+  const chunks: Record<string, RecallChunk> = Object.fromEntries(rows.chunks.map((c) => [c.chunk_id, { id: c.chunk_id, documentId: c.document_id, chunkIndex: c.chunk_index, text: c.chunk_text, truncated: false }]));
+  const sourceFacts = Object.fromEntries(
+    rows.sources.map((s) => [s.id, { id: s.id, text: s.text, chunkId: s.chunk_id, mentionedAt: s.mentioned_at ? new Date(s.mentioned_at).toISOString() : null, occurredStart: null } as unknown as RecallFact]),
+  );
+  return sourceExcerpts(closest, chunks, { sourceFacts });
+}
 
 export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
   const tools: Record<string, ReturnType<typeof createTool>> = {};

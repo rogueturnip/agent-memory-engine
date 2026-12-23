@@ -17,7 +17,7 @@ import { activationText } from "../skills/registry";
 import { applicableDirectives, listDirectives, type Directive } from "./directives";
 import { Presenter } from "./presenter";
 import { closingMessage, gatheredEvidence, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
-import { buildTools, newState, offeredTools, TOOL_DEFAULTS, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
+import { buildTools, newState, offeredTools, TOOL_DEFAULTS, wordsAroundFound, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
 
 /**
  * REFLECT (spec/reflect.md): answer a question from a tenant's memory, as one
@@ -417,8 +417,20 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     // ── the answer ──
     let payload: DonePayload | null = null;
     let path: ReflectResult["path"] = "closing";
-    const evidence = gatheredEvidence(state, presenter, now);
-    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
+    let evidence = gatheredEvidence(state, presenter, now);
+    const closingSkills = deps.skills.resolve("reflector", skillCtx("closing")).preactivated;
+    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, directives, documentMode, temperature, signal: timeout.signal, usage });
+    // Before "not recorded": read what was actually said around the closest memories, and answer
+    // again from that. The fact keeps the gist; the detail asked for is often in the turn beside it.
+    if (payload && !payload.answerFound && state.evidence.size > 0 && !overBudget() && !timeout.signal.aborted) {
+      const words = await wordsAroundFound({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, state });
+      if (words) {
+        evidence = `${evidence}\n\nWhat was actually said around the closest memories (the detail asked for may be here, though the memories above leave it out):\n${words}`;
+        loop.done = null;
+        const again = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, directives, documentMode, temperature, signal: timeout.signal, usage });
+        if (again) payload = again;
+      }
+    }
     let text: string;
     let document: { sections: DocumentSection[] } | null = null;
     if (payload) {

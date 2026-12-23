@@ -442,6 +442,62 @@ describe("answering from what was found", () => {
     expect(train).toBeDefined();
   });
 
+  // A small extracting model keeps the gist and drops the detail ("a tomato and lemon juice
+  // mixture", not how long to leave it on). Before answering "not recorded", reflect reads what was
+  // actually said around the closest memories, and answers again from that.
+  describe("before answering that it is not recorded", () => {
+    async function gistOnly(scope: MemoryScope) {
+      await engine.banks.ensure(scope);
+      await engine.banks.update(scope, { config: { enableAutoConsolidation: false } });
+      await engine.retain(scope, { userId: "u-x", audiences: ["board"] }, {
+        mode: "chunks",
+        items: [{
+          content: JSON.stringify([
+            { role: "user", content: "How do I get the skunk smell out of my dog?" },
+            { role: "assistant", content: "Mix tomato juice with lemon juice and leave it on for 20 minutes before rinsing." },
+          ]),
+          source: "conversation",
+          visibility: TENANT,
+          eventDate: new Date(Date.UTC(2026, 0, 2)),
+        }],
+      });
+      await db.superuser(`UPDATE memory.memory_units SET text = 'You suggested a tomato and lemon juice mixture for the dog.' WHERE tenant_id = $1`, [scope.tenantId]);
+    }
+    const doneCalls = () => model.calls.filter((c) => c.toolChoice === "done");
+    const say = (answer: string, found: boolean): ScriptedReply => ({ toolCalls: [{ name: "done", args: { answer, answer_found: found } }] });
+
+    it("reads the words behind the closest memories and answers again", async () => {
+      const scope = fresh();
+      await gistOnly(scope);
+      policy = (call) => {
+        if (call.toolChoice !== "done") return obedient("unused")(call);
+        return call.user.join("\n").includes("What was actually said around the closest memories") ? say("Leave it on for 20 minutes.", true) : say("I don't have a record of how long.", false);
+      };
+      const out = await engine.reflect(scope, resident, { query: "How long did you say to leave the tomato juice mixture on?" });
+      expect(doneCalls()).toHaveLength(2);
+      expect(doneCalls()[1]!.user.join("\n")).toContain("You said: Mix tomato juice with lemon juice and leave it on for 20 minutes before rinsing.");
+      expect(out.text).toBe("Leave it on for 20 minutes.");
+      expect(out.abstained).toBe(false);
+    });
+
+    it("keeps a found answer as it is: no second look", async () => {
+      const scope = fresh();
+      await gistOnly(scope);
+      policy = (call) => (call.toolChoice === "done" ? say("A tomato and lemon juice mixture.", true) : obedient("unused")(call));
+      await engine.reflect(scope, resident, { query: "What did you suggest for the skunk smell?" });
+      expect(doneCalls()).toHaveLength(1);
+    });
+
+    it("still says it is not recorded when the words do not hold it either", async () => {
+      const scope = fresh();
+      await gistOnly(scope);
+      policy = (call) => (call.toolChoice === "done" ? say("I don't have a record of the dog's breed.", false) : obedient("unused")(call));
+      const out = await engine.reflect(scope, resident, { query: "What breed is my dog?" });
+      expect(doneCalls()).toHaveLength(2);
+      expect(out.abstained).toBe(true);
+    });
+  });
+
   it("each search result says who said it", async () => {
     const scope = fresh();
     const [taxi] = await remember(scope, ["The taxi from the airport costs about $60."]);

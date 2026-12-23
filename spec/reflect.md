@@ -115,6 +115,16 @@ In the log a thing two searches found appears twice, and a thing told in parts i
 across calls; a small model then misses or double-counts. Each step that writes the answer
 reads the `memory-answering` and `temporal-questions` skills, the same rules as a one-pass answer.
 
+**Before answering that it is not recorded.** When the answer call says the answer was not found
+(`answer_found: false`) but the searches found something, reflect reads the words the closest
+memories came from (the first `VERIFY_MEMORIES`, 8, in the order found; an observation through
+up to three facts it was built from): the turn each was taken from and one either side, by
+speaker, read as the viewer. It adds them after the evidence and asks for the answer once more,
+and that answer stands, found or not. A small extracting model keeps a statement's gist and drops
+its detail (how long to leave a mixture on, which chords, a person's title); the detail is in the
+turn beside the memory. It costs one more call, only when the answer would otherwise be "not
+recorded", and never runs when nothing was found or the time is spent.
+
 1. **Closing `done`:** append a user turn asking for the final answer now, restating the
    question, the length target and the answer instructions, with tool choice named `done`, on
    the same conversation prefix. A document that fails schema validation is fed back once with
