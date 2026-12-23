@@ -32,7 +32,7 @@
  *
  * The data is cached in ~/.cache/agent-memory-engine-evals (downloaded on first use, never committed).
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -189,12 +189,22 @@ async function main() {
   // models (Gemma 4, Qwen 3.5) also write a hidden reasoning pass on every call, about five times
   // the tokens of the answer; it's turned off unless MEMORY_EVAL_LOCAL_THINK=on.
   const localThink = process.env.MEMORY_EVAL_LOCAL_THINK === "on";
+  const stepLog = process.env.MEMORY_EVAL_STEP_LOG;
   const baseFetch = globalThis.fetch;
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     if (!String(input instanceof Request ? input.url : input).startsWith(ollamaUrl)) return baseFetch(input, init);
     let body = init?.body;
     if (!localThink && typeof body === "string" && body.includes('"messages"')) body = JSON.stringify({ ...JSON.parse(body), reasoning_effort: "none" });
-    return baseFetch(input, { ...init, body, timeout: false } as RequestInit);
+    if (!stepLog || typeof body !== "string" || !body.includes('"messages"')) return baseFetch(input, { ...init, body, timeout: false } as RequestInit);
+    // MEMORY_EVAL_STEP_LOG=<file>: one line per chat call, with how long it took and how much it read.
+    const t0 = Date.now();
+    return baseFetch(input, { ...init, body, timeout: false } as RequestInit).then(async (res) => {
+      const text = await res.clone().text().catch(() => "");
+      const num = (k: string) => Number(new RegExp(`"${k}":\\s*(\\d+)`).exec(text)?.[1] ?? NaN);
+      const sent = JSON.parse(body as string) as { messages: { content?: unknown }[]; tools?: unknown[]; max_tokens?: number; stream?: boolean };
+      appendFileSync(stepLog, `${new Date().toISOString()} status=${res.status} stream=${sent.stream === true} max_tokens=${sent.max_tokens ?? "-"} ms=${Date.now() - t0} reply_chars=${text.length} chars=${JSON.stringify(sent.messages).length} messages=${sent.messages.length} tools=${sent.tools?.length ?? 0} prompt_tokens=${num("prompt_tokens")} completion_tokens=${num("completion_tokens")}\n`);
+      return res;
+    });
   }) as typeof fetch;
   const [provider, ...rest] = models.embedder.split("/");
   if (!provider || rest.length === 0) throw new Error("MEMORY_EVAL_EMBEDDER must look like provider/model");
