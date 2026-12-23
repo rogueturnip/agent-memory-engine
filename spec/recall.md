@@ -97,6 +97,7 @@ day. The phrase set covers EN, ES, IT, FR, DE and RU wording. Chinese is DROPPED
 
 | Class | Window |
 |---|---|
+| "(the) last / past [N] days, weeks, months or years" (English) — tried first | [ref − N units, ref]; no count means one unit, and "few", "several" and "a couple of" are 3, 3 and 2. Months and years are calendar months, the day clamped to the month's end. Bare "last week" / "last month" / "last year" are not spans: they fall to their classes below, the calendar week, month or year before. |
 | "yesterday" | ref − 1 day |
 | "day before yesterday" (RU form only in reference) | ref − 2 days |
 | "today" | ref |

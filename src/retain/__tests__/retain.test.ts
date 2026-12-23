@@ -79,7 +79,7 @@ describe("retain", () => {
     );
     expect(units.map((u) => u.text)).toEqual(["The pool gate latch is broken", "Maria (community manager) scheduled a repair for Friday"]);
     expect(units.every((u) => u.visibility === "private" && u.owner_user_id === "u-res")).toBe(true);
-    expect(units[0]!.produced_by).toEqual({ "memory-fact-extraction": "2", "causal-links": "1" });
+    expect(units[0]!.produced_by).toEqual({ "memory-fact-extraction": "3", "causal-links": "1" });
 
     const ents = await rows<{ canonical_name: string; mention_count: number }>(
       `SELECT canonical_name, mention_count FROM memory.memory_entities WHERE tenant_id = $1 AND bank_id = $2 ORDER BY canonical_name`,
@@ -254,5 +254,16 @@ describe("retain", () => {
     const broken = deps(() => "no json here");
     await expect(retain(broken.deps, freshScope(), SYSTEM, { items: [{ content: "x" }] })).rejects.toThrow(/facts/);
     expect(broken.calls).toHaveLength(4);
+  });
+
+  it("asks again, warmer, when most facts of a reply are not valid JSON", async () => {
+    // At the first try's temperature this model repeats its slip; on a warmer repair turn it doesn't.
+    const slip = '{"facts": [{"what": "Gym opens at 6am", "fact_type": "world", "entities": ["\\"Gym\\"]}]}';
+    const model = deps((call) => ((call.temperature ?? 0) < 0.5 ? slip : facts({ what: "Gym opens at 6am", fact_type: "world", entities: [] })));
+    const out = await retain(model.deps, freshScope(), SYSTEM, { items: [{ content: "gym" }] });
+    expect(out.items[0]!.factIds).toHaveLength(1);
+    expect(model.calls).toHaveLength(2);
+    expect(model.calls[1]!.temperature).toBe(0.5);
+    expect(model.calls[1]!.user.at(-1)).toMatch(/not valid JSON/);
   });
 });

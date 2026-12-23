@@ -1,3 +1,4 @@
+import type { Tally } from "./tally/types";
 import { withDiscovery, withScope, type SqlPool } from "./db";
 import { invalidInput } from "./errors";
 import { SYSTEM, type MemoryScope } from "./scope";
@@ -29,6 +30,8 @@ export interface PersonMemoryExport {
     occurredEnd: string | null;
     mentionedAt: string | null;
     createdAt: string;
+    /** The countable thing the fact records, as stored (`src/tally`); null when none. */
+    tally: Tally | null;
   }[];
 }
 
@@ -64,8 +67,9 @@ export async function exportPerson(pool: SqlPool, userId: string): Promise<Perso
         occurred_end: Date | string | null;
         mentioned_at: Date | string | null;
         created_at: Date | string;
+        tally: Tally | null;
       }>(
-        `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, created_at FROM memory.memory_units
+        `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, created_at, tally FROM memory.memory_units
           WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3
           ORDER BY created_at`,
         [scope.tenantId, scope.bankId, userId],
@@ -78,6 +82,7 @@ export async function exportPerson(pool: SqlPool, userId: string): Promise<Perso
         occurredEnd: iso(r.occurred_end),
         mentionedAt: iso(r.mentioned_at),
         createdAt: iso(r.created_at)!,
+        tally: r.tally ?? null,
       }));
     });
     out.push({ ...scope, facts });

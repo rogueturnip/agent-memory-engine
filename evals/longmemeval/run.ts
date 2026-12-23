@@ -1,5 +1,6 @@
 import type { MemoryEngine } from "../../src/engine";
-import { chronological, memoryLine } from "../../src/recall/render";
+import { chronological, memoryLines, memorySections, sourceExcerpts, timeWindowLine } from "../../src/recall/render";
+import type { RecallFact } from "../../src/recall/types";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../src/scope";
 import { isAbstention, parseLmeDate, type LmeQuestion } from "./dataset";
 import { judgeByVote, judgePrompt, type QuestionType } from "./judge";
@@ -21,7 +22,24 @@ export interface Usage {
 export interface EvalDeps {
   engine: MemoryEngine;
   /** Write an answer from the recalled memories only. */
-  answer(input: { question: string; questionDate: Date; memories: string[]; sources: string[]; scope: MemoryScope }): Promise<{ text: string; usage: Usage }>;
+  answer(input: {
+    question: string;
+    questionDate: Date;
+    /** One line per memory, in recall order. */
+    memories: string[];
+    /** The memories as the answerer reads them: one list, or headed by who said them (`recall.layout`). */
+    memoryText: string;
+    sources: string[];
+    scope: MemoryScope;
+    /** A "how many" / "in total" question: an answerer may take a second pass for it. */
+    counting: boolean;
+  }): Promise<{ text: string; usage: Usage }>;
+  /**
+   * For a counting question only: the kinds of thing it counts, as search terms ("furniture" →
+   * bed, mattress, bookshelf…). Each is recalled too and merged in, so an item whose name never
+   * says "furniture" is still found.
+   */
+  expand?(question: string): Promise<{ terms: string[]; usage: Usage }>;
   /** The judge model's raw reply to one LongMemEval judge prompt. */
   judge(prompt: string): Promise<{ text: string; usage: Usage }>;
   /**
@@ -40,6 +58,14 @@ export interface EvalDeps {
     order?: "relevance" | "time";
     /** Drop raw facts an observation in the result already covers (recall §11). Unset: the bank default, on. */
     preferObservations?: boolean;
+    /** `speaker`: memories headed by who said them (the person, the assistant, both). Default one list. */
+    layout?: "flat" | "speaker";
+    /** `relative`: dates say how many days before the question they were; the question's range is shown. */
+    dates?: "absolute" | "relative";
+    /** With `chunks`: `turns` quotes the turns each memory came from, by speaker and date; `raw` the chunks as stored. */
+    sources?: "raw" | "turns";
+    /** Tokens recalled for each expansion term (`expand`). Default 512. */
+    expandTokens?: number;
   };
   /**
    * Reuse an ingestion across runs (the expensive half of an S-variant run):
@@ -61,6 +87,8 @@ export interface QuestionResult {
   abstention: boolean;
   hypothesis: string;
   correct: boolean;
+  /** A counting question's expansion terms, when it had them. */
+  expansion?: string[];
   /** Any recalled fact came from an evidence session. */
   evidenceRecalled: boolean;
   /** Facts from THIS question's tenant returned when asked from another tenant. Must be 0. */
@@ -157,19 +185,56 @@ export async function askAndJudge(
     queryTimestamp: questionDate.toISOString(),
     budget: r.budget ?? "mid",
     maxTokens: r.maxTokens ?? 4096,
-    include: { entities: null, ...(r.chunks ? { chunks: { maxTokens: r.chunkTokens ?? 4096 } } : {}) },
+    include: { entities: null, ...(r.chunks ? { chunks: { maxTokens: r.chunkTokens ?? 4096 }, ...(r.sources === "turns" ? { sourceFacts: { maxTokens: 8192 } } : {}) } : {}) },
     ...(r.preferObservations !== undefined ? { preferObservations: r.preferObservations } : {}),
   });
+  const counting = isCountingQuestion(q.question);
+  // A counting question also recalls each kind of thing it counts, merged in after the
+  // question's own memories (a memory found twice is kept once, at its first place).
+  let expandUsage: Usage = { inputTokens: 0, outputTokens: 0 };
+  let expansion: string[] | undefined;
+  let found: RecallFact[] = recalled.results;
+  if (counting && deps.expand) {
+    const exp = await deps.expand(q.question).catch(() => ({ terms: [] as string[], usage: expandUsage }));
+    expandUsage = exp.usage;
+    expansion = exp.terms.slice(0, 8);
+    const seen = new Set(found.map((f) => f.id));
+    found = [...found];
+    for (const term of exp.terms.slice(0, 8)) {
+      const more = await deps.engine.recall(scopeFor(q.question_id), VIEWER, {
+        query: term,
+        queryTimestamp: questionDate.toISOString(),
+        budget: "low",
+        maxTokens: r.expandTokens ?? 512,
+        include: { entities: null },
+        ...(r.preferObservations !== undefined ? { preferObservations: r.preferObservations } : {}),
+      });
+      for (const f of more.results) {
+        if (seen.has(f.id)) continue;
+        seen.add(f.id);
+        found.push(f);
+      }
+    }
+  }
   const recallMs = now() - t0;
 
-  const memories = (r.order === "time" ? chronological(recalled.results) : recalled.results).map(memoryLine);
+  const ordered = r.order === "time" ? chronological(found) : found;
+  const memories = memoryLines(ordered);
+  // `dates: "relative"`: each date says how many days before the question it was, and the range
+  // the question names (worked out in code) sits above the memories.
+  const asOf = r.dates === "relative" ? questionDate : undefined;
+  const listed = r.layout === "speaker" ? memorySections(ordered, { asOf }) : memoryLines(ordered, { asOf }).map((m) => `- ${m}`).join("\n");
+  const memoryText = asOf && recalled.timeWindow ? `${timeWindowLine(recalled.timeWindow, asOf)}\n\n${listed}` : listed;
   const abstention = isAbstention(q);
   // A model call that fails costs this ONE question (recorded, scored wrong),
   // never the run — every other question's ingestion has already been paid for.
   let error: string | undefined;
   const none: { text: string; usage: Usage } = { text: "", usage: { inputTokens: 0, outputTokens: 0 } };
-  const sources = Object.values(recalled.chunks ?? {}).map((c) => c.text);
-  const answer = await deps.answer({ question: q.question, questionDate, memories, sources, scope: scopeFor(q.question_id) }).catch((err: unknown) => {
+  const sources =
+    r.sources === "turns"
+      ? [sourceExcerpts(found, recalled.chunks ?? {}, { sourceFacts: recalled.sourceFacts })].filter(Boolean)
+      : Object.values(recalled.chunks ?? {}).map((c) => c.text);
+  const answer = await deps.answer({ question: q.question, questionDate, memories, memoryText, sources, scope: scopeFor(q.question_id), counting }).catch((err: unknown) => {
     error = `answer: ${err instanceof Error ? err.message : String(err)}`;
     return none;
   });
@@ -194,13 +259,23 @@ export async function askAndJudge(
     hypothesis: answer.text,
     correct: error ? false : verdict.correct,
     ...(error ? { error: error.slice(0, 500) } : {}),
-    evidenceRecalled: recalled.results.some((f) => f.documentId !== null && evidence.has(f.documentId)),
+    evidenceRecalled: found.some((f) => f.documentId !== null && evidence.has(f.documentId)),
     leaked,
-    recalled: recalled.results.length,
+    ...(expansion ? { expansion } : {}),
+    recalled: found.length,
     factsRetained: ingested.factIds.size,
-    usage: { extract: ingested.usage, consolidate: ingested.consolidate, answer: answer.usage, judge: verdict.usage },
+    usage: { extract: ingested.usage, consolidate: ingested.consolidate, answer: { inputTokens: answer.usage.inputTokens + expandUsage.inputTokens, outputTokens: answer.usage.outputTokens + expandUsage.outputTokens }, judge: verdict.usage },
     latencyMs: { retain: ingested.ms, recall: recallMs },
   };
+}
+
+/**
+ * A question that adds things up across conversations: "how many", "how much … in total",
+ * "total", "altogether". Only these get the counting extras; widening every question's
+ * recall costs single-conversation questions their focus.
+ */
+export function isCountingQuestion(question: string): boolean {
+  return /\bhow many\b|\bin total\b|\btotal\b|\baltogether\b|\bcombined\b|\bin all\b/i.test(question);
 }
 
 const pct = (xs: readonly boolean[]) => (xs.length === 0 ? null : Math.round((xs.filter(Boolean).length / xs.length) * 1000) / 10);

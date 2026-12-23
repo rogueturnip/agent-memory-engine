@@ -16,7 +16,7 @@ import type { SkillContext, SkillRegistry } from "../skills/registry";
 import { activationText } from "../skills/registry";
 import { applicableDirectives, listDirectives, type Directive } from "./directives";
 import { Presenter } from "./presenter";
-import { closingMessage, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
+import { closingMessage, gatheredEvidence, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
 import { buildTools, newState, offeredTools, TOOL_DEFAULTS, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
 
 /**
@@ -136,6 +136,8 @@ export interface ReflectDeps {
   skills: SkillRegistry;
   recall(request: RecallRequest): Promise<RecallResult>;
   embed(texts: string[]): Promise<number[][]>;
+  /** The ledger (engine.tally) as this viewer, asked on the question's date: its working, or "" when nothing counts. */
+  count?(question: string, asOf: Date): Promise<string>;
   cfg: MemoryConfig;
   bank: { mission: string | null; disposition: Disposition | null };
   now?: () => Date;
@@ -253,6 +255,14 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new ReflectError(`reflect timed out after ${cfg.reflectWallTimeoutSeconds}s`)), cfg.reflectWallTimeoutSeconds * 1000);
+  // Time is kept back for the answer, measured from this model's own speed (see `pace`); this
+  // backstop cuts a search still running when only the smallest reserve is left. A slow local
+  // model once searched until the limit and the run ended with no answer at all.
+  const limitMs = cfg.reflectWallTimeoutSeconds * 1000;
+  const pace = newPace(limitMs);
+  const searchStop = new AbortController();
+  const searchTimer = setTimeout(() => searchStop.abort(), limitMs * (1 - MIN_RESERVE));
+  const searchSignal = AbortSignal.any([timeout.signal, searchStop.signal]);
   const temperature = cfg.reflectTemperature < 0 ? undefined : cfg.reflectTemperature;
 
   try {
@@ -261,7 +271,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const disposition = normaliseDisposition(deps.bank.disposition);
     const outputLanguage = answerLanguage(request.language) ?? (cfg.llmOutputLanguage.trim() || null);
     const excluded = new Set(request.excludeMentalModelIds ?? []);
-    const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations });
+    const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations, ledger: deps.count !== undefined });
     if (request.excludeMentalModels) {
       offered.delete("search_mental_models");
       offered.delete("read_mental_models");
@@ -314,6 +324,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         // Relative dates in a search ("last month") resolve against the asking time, not the wall clock.
         recall: (req) => deps.recall({ ...req, queryTimestamp: now.toISOString() }),
         embed: deps.embed,
+        ...(deps.count ? { count: (q: string) => deps.count!(q, now) } : {}),
         filters: { ...filter, types: request.types, createdAfter: request.createdAfter, createdBefore: request.createdBefore },
         defaults: { ...TOOL_DEFAULTS, ...request.toolDefaults },
         tokenCeiling: () => Math.max(1000, Math.min(16_000, cfg.reflectMaxContextTokens - used())),
@@ -351,6 +362,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       id: "reflect-control",
       name: "reflect-control",
       processInputStep: (args: ProcessInputStepArgs) => {
+        pace.stepStarts();
         loop.step = args.stepNumber;
         const called = args.stepNumber > 0 ? toolNamesOf(args.steps[args.steps.length - 1]) : [];
         if (called.length > 0) loop.anyToolCall = true;
@@ -382,27 +394,31 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       const out = await deps.reflector.generate([...system(loopSkills), { role: "user" as const, content: openingText }], {
         toolsets: { memory: tools as never, skills: skillTools as never },
         maxSteps: iterations,
-        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget(),
+        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget() || !pace.stepEnds(),
         inputProcessors: [control],
-        abortSignal: timeout.signal,
+        abortSignal: searchSignal,
         modelSettings: { temperature, maxRetries: 1 },
       } as never);
       addUsage(usage, out);
       steps = (out as { steps?: unknown[] }).steps?.length ?? 0;
       for (const s of (out as { steps?: unknown[] }).steps ?? []) if (toolNamesOf(s).length > 0) loop.anyToolCall = true;
       const err = (out as { error?: unknown }).error;
-      if (err && state.fatal === null) throw err;
+      if (err && state.fatal === null && !searchStop.signal.aborted) throw err;
     } catch (err) {
       if (timeout.signal.aborted) throw timeout.signal.reason;
-      throw err;
+      if (!searchStop.signal.aborted) throw err;
     }
+    clearTimeout(searchTimer);
+    // Cut short while searching: whatever the tools returned is the evidence to answer from.
+    if (searchStop.signal.aborted && state.trace.length > 0) loop.anyToolCall = true;
     if (state.fatal !== null) throw state.fatal;
     if (!loop.anyToolCall) throw new ReflectError(`a tool-calling model is required: the model never called a tool (asked for ${loop.forced[0] ?? "a required tool"})`);
 
     // ── the answer ──
     let payload: DonePayload | null = null;
     let path: ReflectResult["path"] = "closing";
-    if (!overBudget()) payload = await closing(deps, { openingText, opening, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
+    const evidence = gatheredEvidence(state, presenter, now);
+    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
     let text: string;
     let document: { sections: DocumentSection[] } | null = null;
     if (payload) {
@@ -410,11 +426,13 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       text = document ? documentToMarkdown(document) : (payload.answer ?? "");
     } else {
       // §6.2–6.3: forced synthesis, map-reduce when the evidence is large.
-      const synth = await synthesize(deps, { opening, state, skillCtx, documentMode, signal: timeout.signal, usage, temperature });
+      const synth = await synthesize(deps, { opening, evidence, state, skillCtx, documentMode, signal: timeout.signal, usage, temperature });
       path = synth.path;
       text = synth.text;
       document = synth.document;
     }
+    // The answer calls were cancelled by the limit: say that, not "no answer".
+    if (timeout.signal.aborted) throw timeout.signal.reason;
     if (!text.trim()) throw new ReflectError("the run produced no answer");
 
     // ── §7 length rewrite ──
@@ -469,6 +487,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     throw err;
   } finally {
     clearTimeout(timer);
+    clearTimeout(searchTimer);
   }
 }
 
@@ -477,6 +496,8 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
 interface ClosingInput {
   openingText: string;
   opening: OpeningInput;
+  /** Everything found, gathered (see gatheredEvidence). */
+  evidence: string;
   state: ReflectState;
   loop: Loop;
   skills: InlineSkill[];
@@ -488,6 +509,39 @@ interface ClosingInput {
 }
 
 /** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
+/** A tool call whose arguments did not parse, as a provider reports it. */
+/** The least share of the time limit kept back for writing the answer, however fast the model. */
+const MIN_RESERVE = 0.2;
+
+/**
+ * Time for the search loop, from the model's own speed: another search starts only when it and
+ * the answer could both finish inside the limit. The answer is reckoned at two steps (the call
+ * that writes it, and one re-ask), each as slow as the slowest search step so far: a step and
+ * the answer re-read about the same evidence. A fixed split could not fit both a fast hosted
+ * model and a local one taking a minute a step.
+ */
+export function newPace(limitMs: number, now: () => number = Date.now) {
+  const began = now();
+  let started = began;
+  let slowest = 0;
+  return {
+    stepStarts() {
+      started = now();
+    },
+    /** A step has finished: true while another step still leaves time to answer. */
+    stepEnds(): boolean {
+      const t = now();
+      slowest = Math.max(slowest, t - started);
+      const reserve = Math.max(2 * slowest, limitMs * MIN_RESERVE);
+      return t - began + slowest + reserve <= limitMs;
+    },
+  };
+}
+
+const BAD_TOOL_JSON = /invalid arguments|could not be parsed|invalid character|unexpected (end|token)/i;
+const DONE_NOT_JSON =
+  'your done call\'s arguments were not valid JSON (for example a string missing its closing quote, or a quote inside a string not escaped as \\"). Call done again with one valid JSON object.';
+
 async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload | null> {
   const needsCompliance = c.directives.length > 0;
   const done = createTool({
@@ -525,18 +579,32 @@ async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload 
   for (let attempt = 0; attempt < 2 && !c.loop.done; attempt++) {
     const feedback = attempt > 0 ? (c.loop.doneError ?? undefined) : undefined;
     c.loop.doneError = null;
-    const out = await deps.reflector.generate(
-      [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.state.trace, c.opening, feedback) }],
-      {
-        toolsets: { memory: { done } as never },
-        maxSteps: 1,
-        toolChoice: { type: "tool", toolName: "done" },
-        abortSignal: c.signal,
-        modelSettings: { temperature: c.temperature, maxRetries: 1 },
-      } as never,
-    );
+    let out: unknown;
+    try {
+      out = await deps.reflector.generate(
+        [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.evidence, c.opening, feedback) }],
+        {
+          toolsets: { memory: { done } as never },
+          maxSteps: 1,
+          toolChoice: { type: "tool", toolName: "done" },
+          abortSignal: c.signal,
+          modelSettings: { temperature: c.temperature, maxRetries: 1 },
+        } as never,
+      );
+    } catch (err) {
+      // A provider that parses tool calls itself (Ollama) refuses the call instead of passing it on.
+      if (c.signal.aborted || !BAD_TOOL_JSON.test(err instanceof Error ? err.message : String(err))) throw err;
+      c.loop.doneError = DONE_NOT_JSON;
+      continue;
+    }
     addUsage(c.usage, out);
-    if (!c.loop.done && !c.loop.doneError) break; // no `done` call at all: the provider will not produce it
+    if (!c.loop.done && !c.loop.doneError) {
+      // `done` was called but never ran: its arguments were not JSON (a smaller model's slip, like a
+      // string missing its closing quote). That is worth one re-ask, like any other field error.
+      const calledDone = ((out as { steps?: unknown[] }).steps ?? []).some((s) => toolNamesOf(s).includes("done"));
+      if (!calledDone) break; // no `done` call at all: the provider will not produce it
+      c.loop.doneError = DONE_NOT_JSON;
+    }
   }
   if (!c.loop.done && c.documentMode && c.loop.doneError) throw new ReflectError(`the document failed validation twice: ${c.loop.doneError}`);
   return c.loop.done;
@@ -546,6 +614,7 @@ async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload 
 
 interface SynthInput {
   opening: OpeningInput;
+  evidence: string;
   state: ReflectState;
   skillCtx(phase: string): SkillContext;
   documentMode: boolean;
@@ -596,7 +665,8 @@ export function packEvidence(trace: readonly Pick<ToolTraceEntry, "tool" | "args
 
 async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: string; document: { sections: DocumentSection[] } | null; path: "synthesis" | "map-reduce" }> {
   const budget = Math.max(1024, Math.floor(0.8 * deps.cfg.reflectMaxContextTokens));
-  const chunks = packEvidence(s.state.trace, budget);
+  // The gathered evidence when it fits; past that, the tool results packed for map-reduce.
+  const chunks = tokensOf(s.evidence) <= budget ? (s.evidence ? [s.evidence] : []) : packEvidence(s.state.trace, budget);
   const write = async (phase: "synthesis" | "reduce", evidence: string) => {
     const skills = deps.skills.resolve("reflector", s.skillCtx(phase)).preactivated;
     const out = await deps.writer.generate(
@@ -610,6 +680,8 @@ async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: str
   let path: "synthesis" | "map-reduce" = "synthesis";
   if (chunks.length <= 1) {
     raw = await write("synthesis", chunks[0] ?? "");
+    // An empty reply is a slip, not an answer: one more try before the run fails for want of one.
+    if (!raw.trim()) raw = await write("synthesis", chunks[0] ?? "");
   } else {
     path = "map-reduce";
     const mapSkills = deps.skills.resolve("reflector", s.skillCtx("map")).preactivated;
@@ -624,7 +696,9 @@ async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: str
         return t === NO_CLAIMS ? "" : t;
       }),
     );
-    raw = await write("reduce", claims.filter(Boolean).map((c, i) => `### Claims ${i + 1}\n${c}`).join("\n\n"));
+    const reduce = claims.filter(Boolean).map((c, i) => `### Claims ${i + 1}\n${c}`).join("\n\n");
+    raw = await write("reduce", reduce);
+    if (!raw.trim()) raw = await write("reduce", reduce);
   }
   if (!s.documentMode) return { text: raw.trim(), document: null, path };
   const parsed = parseDocument(extractJson(raw));

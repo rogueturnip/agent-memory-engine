@@ -122,6 +122,18 @@ to its own tenant:
   vector index shared by every tenant, so each link lookup walks further. A chat turn is one
   document and stores in tens of milliseconds; this rate matters only for large imports.
 
+**Where recall's time goes at 25,000 facts.** Almost all of it is the vector search. At this size
+Postgres reads the tenant's facts exactly rather than walking the HNSW index, and on these
+synthetic vectors (hashed words, mostly zeros) forcing the index was slower still. Two things
+matter for your own database:
+
+- **Give Postgres room for the index.** An HNSW index on 25,000 facts of 1,536 dimensions is
+  about 220 MB. With Docker's default `shared_buffers` of 128 MB every search read it from disk:
+  230 ms for one search, 13 ms once `shared_buffers` was 1 GB. Size it to hold your largest
+  tenant's index.
+- **Real embeddings cluster, hashed ones don't.** Expect the index to do better on your data
+  than on this test; check with `EXPLAIN ANALYZE` on a large tenant before tuning further.
+
 ## Requirements
 
 - **Node.js 22** or newer.
@@ -385,6 +397,23 @@ reranker: {
   },
 }
 ```
+
+**Local models.** Anything with an OpenAI-compatible endpoint works through the same config
+object, Ollama included, with no key and nothing leaving the machine:
+
+```ts
+import { ModelRouterEmbeddingModel } from "@mastra/core/llm";
+
+const local = (modelId: string) => ({ providerId: "ollama", modelId, url: "http://localhost:11434/v1", apiKey: "ollama" });
+models: { extractor: local("gemma4:26b"), reflector: local("gemma4:26b") }
+embed: async (texts) =>
+  (await embedMany({ model: new ModelRouterEmbeddingModel(local("embeddinggemma")), values: texts })).embeddings
+// and render the baseline with dimensions: 768, EmbeddingGemma's vector size
+```
+
+A local model is slower than a hosted one, so serve one request at a time per model, and on Bun
+lift `fetch`'s 300-second limit (see Troubleshooting). How well a 26B model on a laptop does is
+in [How well it remembers](#how-well-it-remembers).
 
 - **A router id string** such as `"anthropic/claude-haiku-5-5"` makes Mastra resolve the
   provider and read that provider's key from your process environment. Pass a model object
@@ -691,6 +720,12 @@ To delete a tenant's memory entirely: `memory.banks.delete(scope)`.
 
 ## Fixing what memory holds
 
+> **Changing in 0.3.0.** A memory will change only the way a person's does: someone says so in a
+> conversation. `edit`, `invalidate` and `revert` go away. A correction is a turn you `retain`,
+> which supersedes the old memory and keeps it as history. The database will refuse edits made
+> behind the engine's back, and `verify()` will show any that got through. Forgetting a person
+> or a document stays.
+
 `memory.curation` lets a person or an admin correct memory without SQL. Every change is audited and
 flows into what was derived from it:
 
@@ -761,6 +796,7 @@ createMemoryEngine({
 | `MemoryError` `NOT_FOUND`: bank not found | The tenant's bank was never created. | `memory.banks.ensure(scope)` at sign-up or first use. |
 | `MemoryError` `INVALID_SCOPE` | A tenant or bank id with characters outside the allowed set. | Use ids like `org:<uuid>`. |
 | Retains never finish | Nothing calls `operations.run(id)`, or nothing calls `tick`. | Wire `jobs.enqueue` to a worker, and schedule `maintenance.tick()`. |
+| `TimeoutError: The operation timed out.` after exactly 5 minutes, on Bun | Bun's `fetch` gives up on any request after 300 s, and a local model can take longer to read a long prompt and answer. | Pass `timeout: false` for requests to the local model (a `fetch` wrapper for its URL), or serve fewer requests at once. |
 
 Every error the engine raises on purpose is a `MemoryError` with a stable `code`: `INVALID_SCOPE`,
 `INVALID_INPUT`, `NOT_FOUND`, `CONFLICT`, `FORBIDDEN`, `NOT_CONFIGURED` or `REFLECT_FAILED`. Map the

@@ -2,7 +2,7 @@
 name: reflect-retrieval-order
 description: How to search a memory before answering — which layer first, when to go deeper, and when absence may be reported.
 metadata:
-  version: 2
+  version: 3
 ---
 
 You answer a question from a memory you can only reach through tools. Gather enough
@@ -17,6 +17,11 @@ Use the ones you were given, in this order:
 2. **Observations** (`search_observations`) — durable facets, each backed by facts.
 3. **Facts** (`recall`) — what was actually said and done, with source text.
 4. **Source text** (`expand`) — the passage or document around a fact.
+
+Beside them, when you were given it: **the ledger** (`count`) — every countable thing the
+person did or has, with any amount. For "how many" or "how much in total", call it with the
+question as written: code counts and adds up, so the total is not left to you. Then search the
+layers for anything it may have missed; the ledger is your count, not your only evidence.
 
 ## When a result answers
 
@@ -63,5 +68,7 @@ answer is written when you are asked for it.
    closure dates. The page does not state them — search observations and facts.
 2. "Has unit 4B ever filed a noise complaint?" Observations come back empty. Run `recall`
    for "4B" and "noise" before saying no.
-3. A high-budget question about a vendor's performance over a year: several searches with
+3. "How much have I spent on workshops this year?" Call `count` with that question, then
+   `recall` "workshop" for one the ledger has no amount for.
+4. A high-budget question about a vendor's performance over a year: several searches with
    different wording, and `expand` on the key invoices and complaints.

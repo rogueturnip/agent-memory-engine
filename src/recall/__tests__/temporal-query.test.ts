@@ -174,6 +174,32 @@ describe("analyzeQueryTime — phrase classes (ref Wednesday 2026-10-21)", () =>
   });
 });
 
+describe("analyzeQueryTime — a span back from today (ref Wednesday 2026-10-21)", () => {
+  // "How much did I spend in the last four months?" fell through to the parser, which read
+  // "four months" as one day four months ago: the range came back as a single day.
+  it.each([
+    ["how much did I spend in the last four months?", "2026-06-21", "2026-10-21"],
+    ["in the last 4 months", "2026-06-21", "2026-10-21"],
+    ["over the past two weeks", "2026-10-07", "2026-10-21"],
+    ["in the past few months", "2026-07-21", "2026-10-21"],
+    ["the last couple of years", "2024-10-21", "2026-10-21"],
+    ["during the past 10 days", "2026-10-11", "2026-10-21"],
+    ["in the last month", "2026-09-21", "2026-10-21"],
+    ["in the past year", "2025-10-21", "2026-10-21"],
+  ])("%s", (query, first, last) => {
+    expectWindow(query, WED, days(first, last));
+  });
+
+  it("leaves the calendar phrases alone", () => {
+    expectWindow("last month", WED, days("2026-09-01", "2026-09-30"));
+    expectWindow("last week", WED, days("2026-10-12", "2026-10-18"));
+  });
+
+  it("clamps the month end: three months back from May 31 is Feb 28", () => {
+    expectWindow("in the past three months", new Date("2026-05-31T12:00:00Z"), days("2026-02-28", "2026-05-31"));
+  });
+});
+
 describe("analyzeQueryTime — class order (first class wins)", () => {
   it.each<Row>([
     ["yesterday and last week", "2026-10-20"],

@@ -31,12 +31,9 @@ async function remember(scope: MemoryScope, texts: string[], visibility: Visibil
   return out.items.flatMap((i) => i.factIds);
 }
 
-/** First alias of a kind in the latest tool results, e.g. "f1". */
-const aliases = (call: ScriptedCall, prefix: string) => [...JSON.stringify(call.toolResults).matchAll(new RegExp(`"(${prefix}\\d+)"`, "g"))].map((m) => m[1]!);
-
 /** A well-behaved model: do what it is told, then say it is ready, then answer citing what it saw. */
 const obedient = (answer: string) => (call: ScriptedCall): ScriptedReply => {
-  if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer, memory_ids: aliases({ ...call, toolResults: [] } as ScriptedCall, "f").concat([...call.user.join("\n").matchAll(/"(f\d+)"/g)].map((m) => m[1]!)) } }] };
+  if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer, memory_ids: [...new Set([...call.user.join("\n").matchAll(/"(f\d+)"|\[(f\d+)\]/g)].map((m) => (m[1] ?? m[2])!))] } }] };
   if (call.toolChoice === "required") return { toolCalls: [{ name: "answer_ready", args: { answer_found: true } }] };
   // Search with the question itself, as a real model would start.
   const question = /## Question\n(.*)/.exec(call.user.join("\n"))?.[1] ?? "memory";
@@ -253,6 +250,69 @@ describe("closing paths (§6)", () => {
     expect(out.basedOn.world).toHaveLength(1);
   });
 
+  it("a done call whose arguments are not valid JSON is asked again with the error", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let attempts = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") {
+        attempts++;
+        // A local model's slip: the closing brace of the string is missing.
+        return { toolCalls: [attempts === 1 ? { name: "done", rawInput: '{"answer": "Tuesdays}' } : { name: "done", args: { answer: "Tuesdays." } }] };
+      }
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(attempts).toBe(2);
+    expect(model.calls.at(-1)!.user.join("")).toMatch(/not valid JSON/);
+    expect(out.path).toBe("closing");
+    expect(out.text).toBe("Tuesdays.");
+  });
+
+  it("a provider that refuses the broken done call itself (Ollama) is treated the same way", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let attempts = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") {
+        // Both tries of the first attempt (the client retries once on its own), as a local model repeats a slip.
+        if (++attempts <= 2) throw new Error(`invalid arguments in call to tool "done": invalid character '}' looking for beginning of object key string`);
+        return { toolCalls: [{ name: "done", args: { answer: "Tuesdays." } }] };
+      }
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(attempts).toBe(3);
+    expect(out.text).toBe("Tuesdays.");
+  });
+
+  it("a done call that is never valid JSON falls back to a synthesis answer", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    policy = (call) => {
+      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", rawInput: '{"answer": "Tuesdays}' }] };
+      if (call.tools.length === 0) return "Trash goes out on Tuesdays.";
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(out.path).toBe("synthesis");
+    expect(out.text).toBe("Trash goes out on Tuesdays.");
+  });
+
+  it("an empty synthesis is written once more before the run fails", async () => {
+    const scope = fresh();
+    await remember(scope, ["Trash goes out on Tuesdays."]);
+    let written = 0;
+    policy = (call) => {
+      if (call.toolChoice === "done") return "Tuesdays, I believe.";
+      if (call.tools.length === 0) return ++written === 1 ? "" : "Trash goes out on Tuesdays.";
+      return obedient("")(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(written).toBe(2);
+    expect(out.text).toBe("Trash goes out on Tuesdays.");
+  });
+
   it("document mode: a bare section array is wrapped; a document that fails twice fails the run", async () => {
     const scope = fresh();
     await remember(scope, ["The clubhouse seats 40."]);
@@ -331,4 +391,140 @@ describe("on-demand skills", () => {
     const after = model.calls.find((c) => JSON.stringify(c.toolResults).includes("Anchor on the asking date"));
     expect(after, "the temporal skill's instructions reached the model").toBeTruthy();
   });
+});
+
+describe("answering from what was found", () => {
+  /** Mark facts as the assistant's own words (chunks-mode retain stores everything as the person's). */
+  const saidByAssistant = (ids: string[]) => db.superuser(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
+  const doneCall = () => model.calls.find((c) => c.toolChoice === "done")!;
+
+  // One answering policy: the step that writes reflect's answer reads the same rules as a
+  // one-pass answer (advice is always given, a figure they never gave is not known, dates count
+  // from the asking day). The engine meant this, but named a phase reflect never runs.
+  it("the step that writes the answer reads the answering rules", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident is planning a mid-century bedroom."]);
+    policy = obedient("Put the dresser opposite the window.");
+    await engine.reflect(scope, resident, { query: "Any tips for rearranging my bedroom?" });
+    const rules = doneCall().system.join("\n");
+    expect(rules).toContain("a request for advice always gets advice");
+    expect(rules).toContain("When they never");
+  });
+
+  // The answer is written from everything the searches found, gathered once, not from the log of
+  // tool calls: a memory two searches returned is one line, and the memories read as the one-pass
+  // answer reads them, headed by who said them and oldest first.
+  it("is written from every memory found, once each, headed by who said it, oldest first", async () => {
+    const scope = fresh();
+    const [train, taxi, hotel] = await remember(scope, [
+      "The resident said the train to the hotel is $10.",
+      "The taxi from the airport costs about $60.",
+      "The resident is staying at a hotel in Shinjuku.",
+    ]);
+    await saidByAssistant([taxi!]);
+    await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [hotel, "2025-12-01T00:00:00Z"]);
+    let searches = 0;
+    policy = (call) => {
+      // Two searches that both return everything, then ready.
+      if (call.toolChoice === "required") return ++searches < 2 ? { toolCalls: [{ name: "recall", args: { query: "airport hotel train taxi" } }] } : { toolCalls: [{ name: "answer_ready", args: { answer_found: true } }] };
+      return obedient("About $50.")(call);
+    };
+    await engine.reflect(scope, resident, { query: "How much will I save on the train instead of a taxi?" });
+    const user = doneCall().user.join("\n");
+    const person = user.indexOf("What they told you"), assistant = user.indexOf("What you told them");
+    expect(person).toBeGreaterThan(-1);
+    expect(assistant).toBeGreaterThan(person);
+    const at = (t: string) => user.indexOf(t);
+    expect(at("staying at a hotel")).toBeLessThan(at("train to the hotel is $10")); // oldest first
+    expect(at("train to the hotel is $10")).toBeLessThan(assistant);
+    expect(at("taxi from the airport costs about $60")).toBeGreaterThan(assistant);
+    for (const t of ["train to the hotel is $10", "taxi from the airport", "staying at a hotel"]) expect(user.split(t).length - 1).toBe(1);
+    expect(train).toBeDefined();
+  });
+
+  it("each search result says who said it", async () => {
+    const scope = fresh();
+    const [taxi] = await remember(scope, ["The taxi from the airport costs about $60."]);
+    await saidByAssistant([taxi!]);
+    policy = obedient("About $60.");
+    await engine.reflect(scope, resident, { query: "What does the taxi cost?" });
+    expect(model.calls.map(seen).join("\n")).toContain('"said_by":"you (the assistant)"');
+  });
+});
+
+describe("counting", () => {
+  const tallied = (id: string, item: string, amount: number) =>
+    db.superuser(`UPDATE memory.memory_units SET tally = $2 WHERE id = $1`, [id, JSON.stringify({ kind: "workshop", item, status: "done", amount, unit: "USD", quantity: null })]);
+
+  // A count is done in code from the ledger: the agent asks, code merges repeats and adds up, and
+  // the answer step reads the working above the memories it came from.
+  it("the agent can count with the ledger, and the answer reads its working first", async () => {
+    const scope = fresh();
+    const [a, b] = await remember(scope, ["The resident paid $200 for a writing workshop.", "The resident paid $500 for a marketing workshop."]);
+    await tallied(a!, "writing workshop", 200);
+    await tallied(b!, "marketing workshop", 500);
+    const answer = obedient("$700.");
+    policy = (call) => {
+      // The ledger's own model call picks the rows to count: both.
+      if (call.user.join("\n").includes("Which rows does the question count")) return "1, 2";
+      if (call.toolChoice === "required" && !call.toolResults.some((r) => r.toolName === "count")) return { toolCalls: [{ name: "count", args: { question: "How much did I spend on workshops?" } }] };
+      return answer(call);
+    };
+    const out = await engine.reflect(scope, resident, { query: "How much did I spend on workshops?" });
+    expect(model.calls.some((c) => c.tools.includes("count"))).toBe(true);
+    const user = model.calls.find((c) => c.toolChoice === "done")!.user.join("\n");
+    expect(user).toContain("Total: 700 USD");
+    expect(user.indexOf("Total: 700 USD")).toBeLessThan(user.indexOf("What they told you"));
+    expect(out.text).toBe("$700.");
+  });
+
+  it("is not offered when nothing countable is recorded", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    policy = obedient("Biscuit.");
+    await engine.reflect(scope, resident, { query: "What is my dog called?" });
+    expect(model.calls.some((c) => c.tools.includes("count"))).toBe(false);
+  });
+});
+
+describe("time", () => {
+  // A slow local model searched until the time limit, so the answer calls were cancelled before
+  // they began and the run reported "no answer". The search now stops early enough to leave time
+  // to answer, and a run that does run out of time says so.
+  it("stops searching in time to write the answer from what it found", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+    const answer = obedient("The dog is called Biscuit.");
+    // Searching goes quickly; deciding it is ready takes longer than the whole limit.
+    policy = (call) => (call.toolChoice === "required" ? { delayMs: 20_000, reply: answer(call) } : answer(call));
+    const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
+    expect(out.text).toBe("The dog is called Biscuit.");
+  }, 20_000);
+
+  // The time kept back for the answer is measured from this model's own steps: a search is not
+  // started when it and the answer could not both finish. A fixed 60/40 split let a slow model
+  // start a search it could not finish, then left too little to answer.
+  it("does not start a search it could not finish with time left to answer", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+    const answer = obedient("The dog is called Biscuit.");
+    // Every step takes 2.5 s; the model would keep searching; the answer takes 4 s.
+    policy = (call) =>
+      call.toolChoice === "done"
+        ? { delayMs: 4_000, reply: answer(call) }
+        : { delayMs: 2_500, reply: call.toolChoice === "required" ? { toolCalls: [{ name: "recall", args: { query: "dog" } }] } : answer(call) };
+    const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
+    expect(out.text).toBe("The dog is called Biscuit.");
+  }, 20_000);
+
+  it("a run with no time left to answer says it timed out", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+    const answer = obedient("The dog is called Biscuit.");
+    policy = (call) => (call.toolChoice === "search_observations" || call.toolChoice === "recall" ? answer(call) : { delayMs: 20_000, reply: answer(call) });
+    await expect(engine.reflect(scope, resident, { query: "What is my dog called?" })).rejects.toThrow("timed out after 10s");
+  }, 20_000);
 });

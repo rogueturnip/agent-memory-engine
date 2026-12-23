@@ -4,7 +4,7 @@ import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../..
 import { hashEmbedder, scriptedAgent } from "../../../src/testing/models";
 import { heldOutSample, isAbstention, parseLmeDate, sampleFromSpec, stratifiedSample, type LmeQuestion } from "../dataset";
 import { judgeByVote, judgeLabel, judgePrompt } from "../judge";
-import { askAndJudge, ingest, runSet, scopeFor, summarize, withRetry, type EvalDeps } from "../run";
+import { askAndJudge, ingest, runSet, scopeFor, summarize, withRetry, type EvalDeps, isCountingQuestion } from "../run";
 
 const q = (id: string, type: LmeQuestion["question_type"], fact: string, question: string, answer: string): LmeQuestion => ({
   question_id: id,
@@ -217,5 +217,23 @@ describe("withRetry (a transient gateway error must not cost the run)", () => {
     let n = 0;
     await expect(withRetry(async () => { n++; throw new Error("down"); }, { attempts: 2, delayMs: 0 })).rejects.toThrow("down");
     expect(n).toBe(2);
+  });
+});
+
+describe("isCountingQuestion", () => {
+  it("is true for questions that add things up across conversations, and only those", () => {
+    for (const q of [
+      "How many pieces of furniture did I buy, assemble, sell, or fix in the past few months?",
+      "How much total money did I spend on attending workshops in the last four months?",
+      "What is the total number of days I spent in Japan and Chicago?",
+      "How many hours have I spent on the project altogether?",
+    ])
+      expect(isCountingQuestion(q), q).toBe(true);
+    for (const q of [
+      "How much will I save by taking the train from the airport to my hotel instead of a taxi?",
+      "I was thinking about rearranging the furniture in my bedroom this weekend. Any tips?",
+      "What is my current high score in Ticket to Ride?",
+    ])
+      expect(isCountingQuestion(q), q).toBe(false);
   });
 });

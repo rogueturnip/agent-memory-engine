@@ -10,6 +10,9 @@ import type { Visibility } from "../scope";
 export const FACT_TYPES = ["world", "experience", "observation"] as const;
 export type FactType = (typeof FACT_TYPES)[number];
 
+/** Who a memory came from: see `RecallFact.speaker`. */
+export type Speaker = "person" | "assistant" | "both";
+
 export type Budget = "low" | "mid" | "high";
 export type TagMatch = "any" | "all" | "any_strict" | "all_strict" | "exact";
 
@@ -97,6 +100,13 @@ export interface RecallFact {
    */
   origins: MemoryOrigin[];
   /**
+   * Who said it. `person`: what the person told the assistant (or a document they gave it).
+   * `assistant`: what the assistant itself said, suggested or did: its estimates are not facts
+   * about the person's life. An observation takes its sources': `both` when it merges the two,
+   * null when none of its sources is readable to this viewer.
+   */
+  speaker: Speaker | null;
+  /**
    * Observations only: how many memories back it. A habit seen in eight
    * conversations is not the same as one mentioned once. Absent on plain facts.
    */
@@ -128,6 +138,12 @@ export interface RecallResult {
   sourceFacts?: Record<string, RecallFact>;
   /** Some advertised source id is absent from `sourceFacts`. */
   sourceFactsTruncated?: boolean;
+  /**
+   * The time range the query names, worked out in code ("in the last four months" asked on
+   * Feb 26, 2023 → Oct 26, 2022 to Feb 26, 2023), or the caller's own. Absent when it names none.
+   * Hand it to the answering model so it does not do the date arithmetic itself.
+   */
+  timeWindow?: { start: string; end: string };
   trace?: Record<string, unknown>;
 }
 
