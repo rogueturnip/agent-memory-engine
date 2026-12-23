@@ -111,6 +111,26 @@ describe("parseExtraction (lenient)", () => {
   });
 });
 
+describe("tally", () => {
+  it("keeps a countable thing the person did, and none for the assistant's words", () => {
+    const raw = JSON.stringify({
+      facts: [
+        { what: "The user ordered a Casper mattress.", fact_type: "world", tally: { kind: "purchase", item: "Casper mattress", amount: 600, unit: "USD" } },
+        { what: "The assistant suggested a bed frame.", fact_type: "assistant", tally: { kind: "purchase", item: "bed frame" } },
+        { what: "The user likes firm beds.", fact_type: "world" },
+        { what: "The user plans a trip.", fact_type: "world", tally: { kind: "trip" } },
+      ],
+    });
+    const out = parseExtraction(raw, ev);
+    expect(out.kind === "facts" && out.facts.map((f) => f.tally)).toEqual([
+      { kind: "purchase", item: "Casper mattress", status: "done", amount: 600, unit: "USD", quantity: null },
+      null,
+      null,
+      null,
+    ]);
+  });
+});
+
 describe("helpers", () => {
   it("writes the chunk message with a long and ISO event date", () => {
     const msg = buildChunkMessage({ chunk: "hi", index: 0, total: 2, eventDate: ev, context: null, metadata: { channel: "app" }, mission: "Board decisions" });

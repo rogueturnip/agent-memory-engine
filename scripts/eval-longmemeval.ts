@@ -149,6 +149,7 @@ async function main() {
       gate: { type: "string", default: "none" },
       sources: { type: "string", default: "raw" },
       "chunk-tokens": { type: "string", default: "4096" },
+      tally: { type: "string", default: "none" },
       /** Answers written per question; the one most of them agree on is kept. */
       "answer-votes": { type: "string", default: "1" },
       /** `answering`: reflect also reads the memory-answering skill, added as a host's extra skill. */
@@ -294,11 +295,15 @@ async function main() {
     {
       engine,
       answer: async ({ question, questionDate, memoryText, sources, scope, counting }) => {
-        if (values.answer === "reflect" || (values.answer === "reflect-counts" && counting)) {
+        // `--tally counts`: a counting question gets the ledger's count (rows picked by the model,
+        // arithmetic by code) in front of its memories, and the plain answerer writes the answer.
+        const ledger = values.tally === "counts" && counting ? await engine.tally(scope, { userId: "eval-user", audiences: [] }, { question, asOf: questionDate }) : null;
+        if (ledger && process.env.MEMORY_EVAL_TALLY_DEBUG) console.error(`TALLY ${question}\n${ledger.rows.map((r, i) => `${i + 1}. ${r.at?.slice(0, 10)} ${JSON.stringify(r.tally)} ${r.text.slice(0, 160)}`).join("\n")}\n${ledger.text}`);
+        if (!ledger && (values.answer === "reflect" || (values.answer === "reflect-counts" && counting))) {
           const out = await engine.reflect(scope, { userId: "eval-user", audiences: [] }, { query: question, asOf: questionDate, budget: "mid" });
           return { text: out.text, usage: out.usage };
         }
-        const gateUsage: Usage = { inputTokens: 0, outputTokens: 0 };
+        const gateUsage: Usage = { inputTokens: ledger?.usage.inputTokens ?? 0, outputTokens: ledger?.usage.outputTokens ?? 0 };
         let evidence = "";
         // `--gate quote`: before answering, the lines that state the answer are copied out, or NONE.
         // Small models abstain well on clean evidence and badly on noisy; this makes the evidence clean.
@@ -323,7 +328,9 @@ async function main() {
             : `\n\nThe memories that state it:\n${quoted}`;
         }
         const body =
-          `Current date: ${formatDay(questionDate)}\n\nMemories:\n${memoryText || "(none)"}` +
+          `Current date: ${formatDay(questionDate)}\n\n` +
+          (ledger?.text ? `${ledger.text}\n\n` : "") +
+          `Memories:\n${memoryText || "(none)"}` +
           (sources.length
             ? values.sources === "turns"
               ? `\n\nWhere the memories came from (what was actually said, oldest first):\n${sources.join("\n")}`
@@ -433,7 +440,7 @@ async function main() {
     seed: Number(values.seed),
     models,
     answerMode: values.answer === "reflect" ? "reflect" : values.answer === "reflect-counts" ? "reflect-counts" : "recall",
-    setup: { sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reflectSkill: values["reflect-skill"]!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, reusedIngestion: Object.keys(manifest).length > 0 },
+    setup: { tally: values.tally!, sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reflectSkill: values["reflect-skill"]!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, reusedIngestion: Object.keys(manifest).length > 0 },
   };
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({ meta, judgeReference: JUDGE_REFERENCE, minutes: (Date.now() - started) / 60_000, summary }, null, 2));
   writeFileSync(join(outDir, "report.md"), report(meta, summary));
@@ -459,7 +466,7 @@ interface Meta {
   seed: number;
   models: { extractor: string; consolidator: string; answer: string; judge: string; embedder: string };
   answerMode: "recall" | "reflect" | "reflect-counts";
-  setup: { sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reflectSkill: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; reusedIngestion: boolean };
+  setup: { tally: string; sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reflectSkill: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; reusedIngestion: boolean };
 }
 
 function report(meta: Meta, s: Summary): string {
@@ -481,7 +488,7 @@ ${rows.join("\n")}
 
 Tokens — extract ${s.tokens.extract.inputTokens}/${s.tokens.extract.outputTokens}, consolidate ${s.tokens.consolidate.inputTokens}/${s.tokens.consolidate.outputTokens}, answer ${s.tokens.answer.inputTokens}/${s.tokens.answer.outputTokens}, judge ${s.tokens.judge.inputTokens}/${s.tokens.judge.outputTokens} (in/out).
 Latency — retain p50 ${s.latencyMs.retainP50} ms, p95 ${s.latencyMs.retainP95} ms; recall p50 ${s.latencyMs.recallP50} ms, p95 ${s.latencyMs.recallP95} ms.
-Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reflect skill ${meta.setup.reflectSkill}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
+Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — tally ${meta.setup.tally}, sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reflect skill ${meta.setup.reflectSkill}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
 Models — ${Object.entries(meta.models).map(([k, v]) => `${k} \`${v}\``).join(", ")}. Seed ${meta.seed}.
 `;
 }

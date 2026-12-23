@@ -7,6 +7,7 @@ import { renderMillisecondTimestamps } from "./millisecond-timestamps";
 import { renderDocumentOrigin } from "./document-origin";
 import { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 import { renderPersonRights } from "./person-rights";
+import { renderTally } from "./tally";
 
 export { renderBaseline, ALL_TABLES, TENANT_TABLES, VISIBLE_TABLES, type BaselineOptions } from "./baseline";
 export { renderAdminOverview } from "./admin-overview";
@@ -17,6 +18,7 @@ export { renderLinksPrimaryKey } from "./links-primary-key";
 export { renderMillisecondTimestamps } from "./millisecond-timestamps";
 export { renderDocumentOrigin } from "./document-origin";
 export { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
+export { renderTally } from "./tally";
 
 /**
  * Every schema change, in order. A host applies each one exactly once through
@@ -34,6 +36,7 @@ export const MIGRATIONS: readonly { id: string; render(opts: BaselineOptions): s
   { id: "0007_millisecond_timestamps", render: () => renderMillisecondTimestamps() },
   { id: "0008_document_origin", render: () => renderDocumentOrigin() },
   { id: "0009_temporal_neighbour_index", render: () => renderTemporalNeighbourIndex() },
+  { id: "0010_tally", render: () => renderTally() },
 ];
 
 /** All migrations in order, as one script — what an empty database needs. */

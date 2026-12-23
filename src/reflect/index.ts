@@ -253,6 +253,12 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new ReflectError(`reflect timed out after ${cfg.reflectWallTimeoutSeconds}s`)), cfg.reflectWallTimeoutSeconds * 1000);
+  // Searching stops at SEARCH_SHARE of the limit, so the answer is written from what was found
+  // instead of being cancelled before it starts. A slow local model searched until the limit and
+  // the run ended with no answer at all.
+  const searchStop = new AbortController();
+  const searchTimer = setTimeout(() => searchStop.abort(), cfg.reflectWallTimeoutSeconds * 1000 * SEARCH_SHARE);
+  const searchSignal = AbortSignal.any([timeout.signal, searchStop.signal]);
   const temperature = cfg.reflectTemperature < 0 ? undefined : cfg.reflectTemperature;
 
   try {
@@ -384,18 +390,21 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         maxSteps: iterations,
         stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget(),
         inputProcessors: [control],
-        abortSignal: timeout.signal,
+        abortSignal: searchSignal,
         modelSettings: { temperature, maxRetries: 1 },
       } as never);
       addUsage(usage, out);
       steps = (out as { steps?: unknown[] }).steps?.length ?? 0;
       for (const s of (out as { steps?: unknown[] }).steps ?? []) if (toolNamesOf(s).length > 0) loop.anyToolCall = true;
       const err = (out as { error?: unknown }).error;
-      if (err && state.fatal === null) throw err;
+      if (err && state.fatal === null && !searchStop.signal.aborted) throw err;
     } catch (err) {
       if (timeout.signal.aborted) throw timeout.signal.reason;
-      throw err;
+      if (!searchStop.signal.aborted) throw err;
     }
+    clearTimeout(searchTimer);
+    // Cut short while searching: whatever the tools returned is the evidence to answer from.
+    if (searchStop.signal.aborted && state.trace.length > 0) loop.anyToolCall = true;
     if (state.fatal !== null) throw state.fatal;
     if (!loop.anyToolCall) throw new ReflectError(`a tool-calling model is required: the model never called a tool (asked for ${loop.forced[0] ?? "a required tool"})`);
 
@@ -415,6 +424,8 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       text = synth.text;
       document = synth.document;
     }
+    // The answer calls were cancelled by the limit: say that, not "no answer".
+    if (timeout.signal.aborted) throw timeout.signal.reason;
     if (!text.trim()) throw new ReflectError("the run produced no answer");
 
     // ── §7 length rewrite ──
@@ -469,6 +480,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     throw err;
   } finally {
     clearTimeout(timer);
+    clearTimeout(searchTimer);
   }
 }
 
@@ -489,6 +501,9 @@ interface ClosingInput {
 
 /** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
 /** A tool call whose arguments did not parse, as a provider reports it. */
+/** The share of the time limit spent searching; the rest is kept for writing the answer. */
+const SEARCH_SHARE = 0.6;
+
 const BAD_TOOL_JSON = /invalid arguments|could not be parsed|invalid character|unexpected (end|token)/i;
 const DONE_NOT_JSON =
   'your done call\'s arguments were not valid JSON (for example a string missing its closing quote, or a quote inside a string not escaped as \\"). Call done again with one valid JSON object.';

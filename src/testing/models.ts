@@ -31,7 +31,9 @@ export type ScriptedReply =
   | string
   | { text: string; finishReason?: "stop" | "length" }
   /** `rawInput`: the arguments exactly as the model wrote them, e.g. broken JSON (a small local model's slip). */
-  | { toolCalls: ({ name: string; args: Record<string, unknown> } | { name: string; rawInput: string })[] };
+  | { toolCalls: ({ name: string; args: Record<string, unknown> } | { name: string; rawInput: string })[] }
+  /** A slow model: answers after `delayMs`, or fails as a real call does if the caller cancels first. */
+  | { delayMs: number; reply: ScriptedReply };
 
 type PromptPart = { type: string; text?: string; toolName?: string; output?: unknown };
 type PromptMessage = { role: string; content: string | PromptPart[] };
@@ -58,7 +60,16 @@ export function scriptedAgent(reply: (call: ScriptedCall, n: number) => Scripted
         ...(opts.temperature !== undefined ? { temperature: opts.temperature } : {}),
       };
       calls.push(call);
-      const out = reply(call, calls.length);
+      let out = reply(call, calls.length);
+      while (typeof out === "object" && "delayMs" in out) {
+        const signal = opts.abortSignal;
+        const wait = out.delayMs;
+        await new Promise<void>((resolve, reject) => {
+          const t = setTimeout(resolve, wait);
+          signal?.addEventListener("abort", () => (clearTimeout(t), reject(signal.reason ?? new Error("aborted"))), { once: true });
+        });
+        out = out.reply;
+      }
       if (typeof out === "object" && "toolCalls" in out) {
         return {
           content: out.toolCalls.map((c, i) => ({ type: "tool-call" as const, toolCallId: `call-${calls.length}-${i}`, toolName: c.name, input: "rawInput" in c ? c.rawInput : JSON.stringify(c.args) })),

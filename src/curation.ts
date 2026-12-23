@@ -23,6 +23,7 @@ export const ARCHIVE_COLUMNS = [
   "tenant_id", "bank_id", "id", "document_id", "chunk_id", "text", "context", "event_date", "occurred_start", "occurred_end", "mentioned_at",
   "fact_type", "tags", "metadata", "observation_scopes", "consolidated_at", "consolidation_failed_at", "proof_count", "source_memory_ids",
   "text_signals", "attachment_ids", "edited_at", "produced_by", "expires_at", "visibility", "audience", "owner_user_id", "created_at", "updated_at",
+  "tally",
 ] as const;
 const COPY = ARCHIVE_COLUMNS.join(", ");
 

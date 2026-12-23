@@ -1,4 +1,5 @@
 import type { Agent } from "@mastra/core/agent";
+import { parseTally, type Tally } from "../tally/types";
 import type { InlineSkill } from "@mastra/core/skills";
 import { activationText } from "../skills/registry";
 
@@ -22,6 +23,8 @@ export interface ExtractedFact {
   entities: string[];
   /** Indices (into this chunk's facts) of the facts this one was caused by. */
   causedBy: number[];
+  /** The one countable thing the fact records, if any (see `src/tally`). */
+  tally: Tally | null;
 }
 
 export interface ChunkRequest {
@@ -256,7 +259,9 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
       .filter((t): t is number => typeof t === "number" && Number.isInteger(t) && t >= 0 && t < i);
 
     kept.set(i, facts.length);
-    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2) });
+    // Only the person's own things are counted: what the assistant suggested was not bought.
+    const tally = factType === "world" ? parseTally(item["tally"]) : null;
+    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2), tally });
   });
 
   // Causes point at the model's positions; rewrite them to ours and drop any

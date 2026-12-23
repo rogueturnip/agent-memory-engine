@@ -395,3 +395,28 @@ describe("on-demand skills", () => {
     expect(after, "the temporal skill's instructions reached the model").toBeTruthy();
   });
 });
+
+describe("time", () => {
+  // A slow local model searched until the time limit, so the answer calls were cancelled before
+  // they began and the run reported "no answer". The search now stops early enough to leave time
+  // to answer, and a run that does run out of time says so.
+  it("stops searching in time to write the answer from what it found", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+    const answer = obedient("The dog is called Biscuit.");
+    // Searching goes quickly; deciding it is ready takes longer than the whole limit.
+    policy = (call) => (call.toolChoice === "required" ? { delayMs: 20_000, reply: answer(call) } : answer(call));
+    const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
+    expect(out.text).toBe("The dog is called Biscuit.");
+  }, 20_000);
+
+  it("a run with no time left to answer says it timed out", async () => {
+    const scope = fresh();
+    await remember(scope, ["The resident's dog is called Biscuit."]);
+    await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+    const answer = obedient("The dog is called Biscuit.");
+    policy = (call) => (call.toolChoice === "search_observations" || call.toolChoice === "recall" ? answer(call) : { delayMs: 20_000, reply: answer(call) });
+    await expect(engine.reflect(scope, resident, { query: "What is my dog called?" })).rejects.toThrow("timed out after 10s");
+  }, 20_000);
+});

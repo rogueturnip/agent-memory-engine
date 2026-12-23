@@ -46,7 +46,8 @@ import { exportPerson, forgetPerson, type ForgetResult, type PersonMemoryExport 
 import { forgetDocuments, type ForgetDocumentsResult } from "./documents";
 import { notFound } from "./errors";
 import { OperationsQueue, type JobTransport, type Operation, type OperationHandler, type QueueLogger, type RunResult } from "./operations";
-import { SYSTEM, assertScope, type MemoryScope } from "./scope";
+import { SYSTEM, assertScope, assertViewer, type MemoryScope } from "./scope";
+import { tally, type TallyRequest, type TallyResult } from "./tally";
 import { SKILL_CATALOG } from "./skills/catalog.generated";
 import { memoryAgentInstructions, SkillRegistry, type SkillHostOptions, type SkillRule } from "./skills/registry";
 import { parseDefensePolicy } from "./retain/defense";
@@ -184,6 +185,12 @@ export interface MemoryEngine {
    * the directives this viewer is subject to.
    */
   reflect(scope: MemoryScope, viewer: Viewer, request: ReflectRequest): Promise<ReflectResult>;
+  /**
+   * Count or add up things the person told you about, across every conversation, as THIS
+   * viewer: the reflector model picks which recorded things the question means, and code
+   * does the arithmetic. Hand `text` to the model that writes the answer.
+   */
+  tally(scope: MemoryScope, viewer: Viewer, request: TallyRequest): Promise<TallyResult>;
   /**
    * Mental models: documents that answer one standing question, kept up to
    * date from memory (spec/mental-models.md). Each has a visibility and is
@@ -458,6 +465,13 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     model: reflectorModel,
     errorProcessorDefaults: false,
   });
+  const tallyPicker = new Agent({
+    id: "memory-tally-picker",
+    name: "memory-tally-picker",
+    instructions: memoryAgentInstructions("You decide which recorded things a question counts. Reply with exactly what you are asked for."),
+    model: reflectorModel,
+    errorProcessorDefaults: false,
+  });
   const pageEditor = new Agent({
     id: "memory-page-editor",
     name: "memory-page-editor",
@@ -556,6 +570,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
         request,
       );
     },
+    tally: (scope, viewer, request) => tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), request),
     async reflect(scope, viewer, request) {
       assertScope(scope);
       const bank = await system(scope, (tx) => getBank(tx, scope));

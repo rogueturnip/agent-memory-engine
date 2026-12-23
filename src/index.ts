@@ -63,3 +63,4 @@ export type { RecallFact, RecallRequest, RecallResult, RecallScores, Reranker } 
 export type { ForgetResult, PersonMemoryExport } from "./people";
 export { ReflectError, type ReflectRequest, type ReflectResult, type DocumentSection, type BasedOnUnit } from "./reflect";
 export type { Directive, DirectiveInput } from "./reflect/directives";
+export type { Tally, TallyStatus, TallyRequest, TallyResult, TallyRow } from "./tally";
