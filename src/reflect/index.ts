@@ -16,7 +16,7 @@ import type { SkillContext, SkillRegistry } from "../skills/registry";
 import { activationText } from "../skills/registry";
 import { applicableDirectives, listDirectives, type Directive } from "./directives";
 import { Presenter } from "./presenter";
-import { closingMessage, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
+import { closingMessage, gatheredEvidence, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
 import { buildTools, newState, offeredTools, TOOL_DEFAULTS, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
 
 /**
@@ -136,6 +136,8 @@ export interface ReflectDeps {
   skills: SkillRegistry;
   recall(request: RecallRequest): Promise<RecallResult>;
   embed(texts: string[]): Promise<number[][]>;
+  /** The ledger (engine.tally) as this viewer, asked on the question's date: its working, or "" when nothing counts. */
+  count?(question: string, asOf: Date): Promise<string>;
   cfg: MemoryConfig;
   bank: { mission: string | null; disposition: Disposition | null };
   now?: () => Date;
@@ -253,11 +255,13 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
   const timeout = new AbortController();
   const timer = setTimeout(() => timeout.abort(new ReflectError(`reflect timed out after ${cfg.reflectWallTimeoutSeconds}s`)), cfg.reflectWallTimeoutSeconds * 1000);
-  // Searching stops at SEARCH_SHARE of the limit, so the answer is written from what was found
-  // instead of being cancelled before it starts. A slow local model searched until the limit and
-  // the run ended with no answer at all.
+  // Time is kept back for the answer, measured from this model's own speed (see `pace`); this
+  // backstop cuts a search still running when only the smallest reserve is left. A slow local
+  // model once searched until the limit and the run ended with no answer at all.
+  const limitMs = cfg.reflectWallTimeoutSeconds * 1000;
+  const pace = newPace(limitMs);
   const searchStop = new AbortController();
-  const searchTimer = setTimeout(() => searchStop.abort(), cfg.reflectWallTimeoutSeconds * 1000 * SEARCH_SHARE);
+  const searchTimer = setTimeout(() => searchStop.abort(), limitMs * (1 - MIN_RESERVE));
   const searchSignal = AbortSignal.any([timeout.signal, searchStop.signal]);
   const temperature = cfg.reflectTemperature < 0 ? undefined : cfg.reflectTemperature;
 
@@ -267,7 +271,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const disposition = normaliseDisposition(deps.bank.disposition);
     const outputLanguage = answerLanguage(request.language) ?? (cfg.llmOutputLanguage.trim() || null);
     const excluded = new Set(request.excludeMentalModelIds ?? []);
-    const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations });
+    const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations, ledger: deps.count !== undefined });
     if (request.excludeMentalModels) {
       offered.delete("search_mental_models");
       offered.delete("read_mental_models");
@@ -320,6 +324,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         // Relative dates in a search ("last month") resolve against the asking time, not the wall clock.
         recall: (req) => deps.recall({ ...req, queryTimestamp: now.toISOString() }),
         embed: deps.embed,
+        ...(deps.count ? { count: (q: string) => deps.count!(q, now) } : {}),
         filters: { ...filter, types: request.types, createdAfter: request.createdAfter, createdBefore: request.createdBefore },
         defaults: { ...TOOL_DEFAULTS, ...request.toolDefaults },
         tokenCeiling: () => Math.max(1000, Math.min(16_000, cfg.reflectMaxContextTokens - used())),
@@ -357,6 +362,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       id: "reflect-control",
       name: "reflect-control",
       processInputStep: (args: ProcessInputStepArgs) => {
+        pace.stepStarts();
         loop.step = args.stepNumber;
         const called = args.stepNumber > 0 ? toolNamesOf(args.steps[args.steps.length - 1]) : [];
         if (called.length > 0) loop.anyToolCall = true;
@@ -388,7 +394,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       const out = await deps.reflector.generate([...system(loopSkills), { role: "user" as const, content: openingText }], {
         toolsets: { memory: tools as never, skills: skillTools as never },
         maxSteps: iterations,
-        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget(),
+        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget() || !pace.stepEnds(),
         inputProcessors: [control],
         abortSignal: searchSignal,
         modelSettings: { temperature, maxRetries: 1 },
@@ -411,7 +417,8 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     // ── the answer ──
     let payload: DonePayload | null = null;
     let path: ReflectResult["path"] = "closing";
-    if (!overBudget()) payload = await closing(deps, { openingText, opening, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
+    const evidence = gatheredEvidence(state, presenter, now);
+    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: deps.skills.resolve("reflector", skillCtx("closing")).preactivated, directives, documentMode, temperature, signal: timeout.signal, usage });
     let text: string;
     let document: { sections: DocumentSection[] } | null = null;
     if (payload) {
@@ -419,7 +426,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       text = document ? documentToMarkdown(document) : (payload.answer ?? "");
     } else {
       // §6.2–6.3: forced synthesis, map-reduce when the evidence is large.
-      const synth = await synthesize(deps, { opening, state, skillCtx, documentMode, signal: timeout.signal, usage, temperature });
+      const synth = await synthesize(deps, { opening, evidence, state, skillCtx, documentMode, signal: timeout.signal, usage, temperature });
       path = synth.path;
       text = synth.text;
       document = synth.document;
@@ -489,6 +496,8 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
 interface ClosingInput {
   openingText: string;
   opening: OpeningInput;
+  /** Everything found, gathered (see gatheredEvidence). */
+  evidence: string;
   state: ReflectState;
   loop: Loop;
   skills: InlineSkill[];
@@ -501,8 +510,33 @@ interface ClosingInput {
 
 /** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
 /** A tool call whose arguments did not parse, as a provider reports it. */
-/** The share of the time limit spent searching; the rest is kept for writing the answer. */
-const SEARCH_SHARE = 0.6;
+/** The least share of the time limit kept back for writing the answer, however fast the model. */
+const MIN_RESERVE = 0.2;
+
+/**
+ * Time for the search loop, from the model's own speed: another search starts only when it and
+ * the answer could both finish inside the limit. The answer is reckoned at two steps (the call
+ * that writes it, and one re-ask), each as slow as the slowest search step so far: a step and
+ * the answer re-read about the same evidence. A fixed split could not fit both a fast hosted
+ * model and a local one taking a minute a step.
+ */
+export function newPace(limitMs: number, now: () => number = Date.now) {
+  const began = now();
+  let started = began;
+  let slowest = 0;
+  return {
+    stepStarts() {
+      started = now();
+    },
+    /** A step has finished: true while another step still leaves time to answer. */
+    stepEnds(): boolean {
+      const t = now();
+      slowest = Math.max(slowest, t - started);
+      const reserve = Math.max(2 * slowest, limitMs * MIN_RESERVE);
+      return t - began + slowest + reserve <= limitMs;
+    },
+  };
+}
 
 const BAD_TOOL_JSON = /invalid arguments|could not be parsed|invalid character|unexpected (end|token)/i;
 const DONE_NOT_JSON =
@@ -548,7 +582,7 @@ async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload 
     let out: unknown;
     try {
       out = await deps.reflector.generate(
-        [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.state.trace, c.opening, feedback) }],
+        [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.evidence, c.opening, feedback) }],
         {
           toolsets: { memory: { done } as never },
           maxSteps: 1,
@@ -580,6 +614,7 @@ async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload 
 
 interface SynthInput {
   opening: OpeningInput;
+  evidence: string;
   state: ReflectState;
   skillCtx(phase: string): SkillContext;
   documentMode: boolean;
@@ -630,7 +665,8 @@ export function packEvidence(trace: readonly Pick<ToolTraceEntry, "tool" | "args
 
 async function synthesize(deps: ReflectDeps, s: SynthInput): Promise<{ text: string; document: { sections: DocumentSection[] } | null; path: "synthesis" | "map-reduce" }> {
   const budget = Math.max(1024, Math.floor(0.8 * deps.cfg.reflectMaxContextTokens));
-  const chunks = packEvidence(s.state.trace, budget);
+  // The gathered evidence when it fits; past that, the tool results packed for map-reduce.
+  const chunks = tokensOf(s.evidence) <= budget ? (s.evidence ? [s.evidence] : []) : packEvidence(s.state.trace, budget);
   const write = async (phase: "synthesis" | "reduce", evidence: string) => {
     const skills = deps.skills.resolve("reflector", s.skillCtx(phase)).preactivated;
     const out = await deps.writer.generate(

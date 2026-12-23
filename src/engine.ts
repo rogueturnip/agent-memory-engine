@@ -120,6 +120,8 @@ const noop: EngineLogger = { info: () => undefined, warn: () => undefined, error
 
 /** Reflect calls that write (or reason toward) the answer itself, as opposed to the mechanical passes. */
 const WRITES_ANSWER = new Set(["loop", "closing", "synthesis", "reduce"]);
+/** The calls whose output IS the answer: a one-pass answer, and reflect's closing, synthesis and reduce. */
+const ANSWERS = new Set(["answer", "closing", "synthesis", "reduce"]);
 
 /**
  * Operation kinds and skill rules grow with each milestone (retain in M1/M2,
@@ -143,9 +145,12 @@ export const SKILL_RULES: readonly SkillRule[] = [
   { job: "reflector", skill: "long-context-synthesis", mode: "conditional", when: (c) => c["phase"] === "reduce" },
   { job: "reflector", skill: "answer-length-rewrite", mode: "conditional", when: (c) => c["phase"] === "rewrite" },
   { job: "reflector", skill: "reflect-structured-extraction", mode: "conditional", when: (c) => c["phase"] === "structured" },
-  { job: "reflector", skill: "memory-answering", mode: "conditional", when: (c) => c["phase"] === "answer" },
-  // One-pass answering has no skill tool to load it on demand, so it reads the time rules up front (about 650 tokens).
-  { job: "reflector", skill: "temporal-questions", mode: "conditional", when: (c) => c["phase"] === "answer" },
+  // One answering policy: a one-pass answer and every reflect step that writes the answer read the
+  // same rules (advice is always given, a figure they never gave is not known, dates count from the
+  // asking day). The search loop does not: it decides what to look for, not what to say.
+  { job: "reflector", skill: "memory-answering", mode: "conditional", when: (c) => ANSWERS.has(String(c["phase"])) },
+  // The step that writes an answer has no skill tool to load it on demand, so it reads the time rules up front (about 650 tokens).
+  { job: "reflector", skill: "temporal-questions", mode: "conditional", when: (c) => ANSWERS.has(String(c["phase"])) },
   // On demand: offered to the reflect loop through Mastra's skill tools; the agent loads one when a question needs it.
   { job: "reflector", skill: "temporal-questions", mode: "on-demand" },
   { job: "reflector", skill: "conflicting-memories", mode: "on-demand" },
@@ -586,6 +591,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
           recall: (req) => engine.recall(scope, viewer, req),
           // Reflect embeds only search queries (its page search), so they go through the query embedder.
           embed: (texts) => Promise.all(texts.map(embedQuery)),
+          count: async (question, asOf) => (await tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), { question, asOf })).text,
           cfg: await configFor(scope),
           bank: { mission: bank.mission, disposition: bank.disposition },
         },

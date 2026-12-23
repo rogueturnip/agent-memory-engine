@@ -21,7 +21,7 @@ import { prune, shortTime, type IdKind, type Presenter } from "./presenter";
  *    answer is never written from an evidence set we know is incomplete.
  */
 
-const RETRIEVAL_TOOLS = ["search_mental_models", "read_mental_models", "search_observations", "recall", "expand"] as const;
+const RETRIEVAL_TOOLS = ["search_mental_models", "read_mental_models", "search_observations", "recall", "expand", "count"] as const;
 
 export interface ToolDefaults {
   searchObservationsMaxTokens: number;
@@ -57,6 +57,8 @@ export interface ReflectState {
   recallRan: boolean;
   /** Ids retrieved, per kind — citations are intersected with these (§8). */
   retrieved: { fact: Set<string>; observation: Set<string>; page: Set<string> };
+  /** Every fact and observation any search returned, once each, in the order first found. */
+  evidence: Map<string, { fact: RecallFact; alias: string }>;
   /** The content of pages read, for `based_on` (§10). */
   pages: Map<string, { name: string; content: string; full: boolean }>;
   /** An infrastructure failure: the run fails. */
@@ -64,7 +66,7 @@ export interface ReflectState {
 }
 
 export function newState(): ReflectState {
-  return { trace: [], searched: false, recallRan: false, retrieved: { fact: new Set(), observation: new Set(), page: new Set() }, pages: new Map(), fatal: null };
+  return { trace: [], searched: false, recallRan: false, retrieved: { fact: new Set(), observation: new Set(), page: new Set() }, evidence: new Map(), pages: new Map(), fatal: null };
 }
 
 export interface ToolContext {
@@ -81,6 +83,8 @@ export interface ToolContext {
   /** Clamp a token argument to [1000, ceiling]. */
   tokenCeiling(): number;
   excludedMentalModels: ReadonlySet<string>;
+  /** The ledger (engine.tally) as this viewer: the counted rows and the arithmetic, or "" when none count. */
+  count?(question: string): Promise<string>;
   /** Called with a page search's hits; a returned line is added to the result as guidance (§4 release). */
   onPages?(pages: readonly { is_stale: boolean; content: string | null }[]): string | null;
 }
@@ -99,14 +103,20 @@ function clampTokens(ctx: ToolContext, v: unknown, fallback: number, min = 1000)
 const run = <T,>(ctx: ToolContext, fn: (tx: Tx) => Promise<T>) => withScope(ctx.pool, ctx.scope, ctx.viewer, fn);
 
 /** A fact or observation as the model sees it: aliased, pruned, minute-precision times. */
+const SAID_BY = { person: "the person", assistant: "you (the assistant)", both: "both of you" } as const;
+
 function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string): Record<string, unknown> | null {
   const alias = ctx.presenter.alias(kind, f.id);
+  // Gathered once, whichever search found it: the answer is written from this set.
+  if (!ctx.state.evidence.has(f.id)) ctx.state.evidence.set(f.id, { fact: f, alias });
   if (!ctx.presenter.firstShowing(list, f.id, true)) return null;
   const start = shortTime(f.occurredStart);
   const end = shortTime(f.occurredEnd);
   return prune({
     id: alias,
     text: f.text,
+    // The person's own words are facts about their life; the assistant's are its suggestions.
+    said_by: f.speaker ? SAID_BY[f.speaker] : null,
     context: f.context,
     occurred_start: start,
     occurred_end: end !== start ? end : null,
@@ -261,6 +271,22 @@ export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
     });
   }
 
+  if (offered.has("count") && ctx.count) {
+    const count = ctx.count;
+    tools["count"] = createTool({
+      id: "count",
+      description:
+        "Count or add up things the person did or has (bought, attended, fixed, sold, visited…): \"how many\", \"how much in total\". Code merges a thing told twice and does the arithmetic. Ask with the question as written.",
+      inputSchema: loose({ question: z.string().optional(), reason }),
+      execute: (async (input: { question?: unknown }) =>
+        traced(ctx, "count", input as Record<string, unknown>, async () => {
+          if (typeof input.question !== "string" || !input.question.trim()) return { error: "question is required" };
+          const text = await count(input.question);
+          return { raw: { text }, shown: text || "Nothing recorded counts for this question." };
+        })) as never,
+    });
+  }
+
   if (offered.has("search_mental_models")) {
     tools["search_mental_models"] = createTool({
       id: "search_mental_models",
@@ -362,10 +388,12 @@ async function searchPages(ctx: ToolContext, vec: string, limit: number): Promis
 }
 
 /** Which tools this request may use (§2: a tool is offered only when it is usable). */
-export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "excludedMentalModels">, opts: { observations: boolean }): Promise<Set<string>> {
+export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "excludedMentalModels">, opts: { observations: boolean; ledger?: boolean }): Promise<Set<string>> {
   const out = new Set<string>(["recall"]);
   if (opts.observations) out.add("search_observations");
-  const { pages, docs } = await withScope(ctx.pool, ctx.scope, ctx.viewer, async (tx) => ({
+  const { pages, docs, tallies } = await withScope(ctx.pool, ctx.scope, ctx.viewer, async (tx) => ({
+    // Offered only when something countable is recorded: a tool that can only say "nothing" is a distraction.
+    tallies: opts.ledger ? (await tx.query(`SELECT 1 FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND tally IS NOT NULL LIMIT 1`, [ctx.scope.tenantId, ctx.scope.bankId])).rows.length : 0,
     pages: (
       await tx.query<{ id: string }>(`SELECT id FROM memory.memory_mental_models WHERE tenant_id = $1 AND bank_id = $2 AND NOT (id = ANY ($3::text[])) LIMIT 1`, [
         ctx.scope.tenantId,
@@ -380,5 +408,6 @@ export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "vi
     out.add("read_mental_models");
   }
   if (docs > 0) out.add("expand");
+  if (tallies > 0) out.add("count");
   return out;
 }

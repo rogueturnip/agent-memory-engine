@@ -21,8 +21,8 @@ const editor = scriptedAgent((call) => editorReply(call));
 const consolidator = scriptedAgent((call) => consolidatorReply(call));
 const noop = scriptedAgent(() => JSON.stringify({ facts: [] }));
 
-/** Texts of every fact/observation a run's tools returned, read from the closing prompt. */
-const evidenceTexts = (call: ScriptedCall) => [...call.user.join("\n").matchAll(/"text":"([^"]+)"/g)].map((m) => m[1]!);
+/** Texts of every fact/observation a run's tools returned, read from the closing prompt's memory lines ("- [date] [f1] text"). */
+const evidenceTexts = (call: ScriptedCall) => [...call.user.join("\n").matchAll(/\[[fo]\d+\] ([^\n]+)/g)].map((m) => m[1]!);
 
 /** A reflect model that searches as told and writes a one-section page listing what it found. */
 const reflector = scriptedAgent((call): ScriptedReply => {

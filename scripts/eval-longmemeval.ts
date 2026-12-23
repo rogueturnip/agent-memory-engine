@@ -10,7 +10,6 @@
  *   … --layout speaker            show memories headed by who said them (the person / both / the assistant)
  *   … --expand counts             a counting question also recalls each kind of thing it counts
  *   … --answer reflect-counts     counting questions go to engine.reflect; the rest to one recall
- *   … --reflect-skill answering   reflect also reads the memory-answering skill (as a host's extra skill)
  *   … --reranker local:<hf id>     a cross-encoder on this machine (e.g. local:Xenova/bge-reranker-base), no gateway
  *   … --answer-votes 3            write 3 answers and keep the one most of them agree on
  *
@@ -41,7 +40,6 @@ import { Agent } from "@mastra/core/agent";
 import { ModelRouterEmbeddingModel } from "@mastra/core/llm";
 import { createGateway, embedMany, rerank } from "ai";
 import { formatDay } from "../src/recall/render";
-import { SKILL_CATALOG } from "../src/skills/catalog.generated";
 import { activationText } from "../src/skills/registry";
 import { createMemoryEngine } from "../src/engine";
 import { createTestDatabase } from "../src/testing";
@@ -101,12 +99,6 @@ async function localReranker(id: string) {
 }
 
 /** The package's memory-answering skill as a host would pass it: `skills.extra`. */
-function answeringSkill() {
-  const s = SKILL_CATALOG.find((k) => k.name === "memory-answering");
-  if (!s) throw new Error("memory-answering skill not found");
-  return s;
-}
-
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -153,7 +145,6 @@ async function main() {
       /** Answers written per question; the one most of them agree on is kept. */
       "answer-votes": { type: "string", default: "1" },
       /** `answering`: reflect also reads the memory-answering skill, added as a host's extra skill. */
-      "reflect-skill": { type: "string", default: "none" },
       /** `counts`: counting questions also recall each kind of thing they count. */
       expand: { type: "string", default: "none" },
       /** Questions ingested in parallel (separate tenants). Consolidation usage is then pooled, not per question. */
@@ -246,7 +237,6 @@ async function main() {
     models: { extractor: resolve(models.extractor), consolidator: resolve(models.consolidator), reflector: resolve(models.answer) },
     config: { enableAutoConsolidation: consolidate },
     ...(reranker ? { reranker } : {}),
-    ...(values["reflect-skill"] === "answering" ? { skills: { extra: { reflector: [answeringSkill()] } } } : {}),
     embed: async (texts) => (texts.length ? (await embedMany({ model: embedder, values: texts.map(prefix.doc) })).embeddings.map(fit) : []),
     embedQuery: async (q) => fit((await embedMany({ model: embedder, values: [prefix.query(q)] })).embeddings[0]!),
   });
@@ -440,7 +430,7 @@ async function main() {
     seed: Number(values.seed),
     models,
     answerMode: values.answer === "reflect" ? "reflect" : values.answer === "reflect-counts" ? "reflect-counts" : "recall",
-    setup: { tally: values.tally!, sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reflectSkill: values["reflect-skill"]!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, reusedIngestion: Object.keys(manifest).length > 0 },
+    setup: { tally: values.tally!, sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, reusedIngestion: Object.keys(manifest).length > 0 },
   };
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({ meta, judgeReference: JUDGE_REFERENCE, minutes: (Date.now() - started) / 60_000, summary }, null, 2));
   writeFileSync(join(outDir, "report.md"), report(meta, summary));
@@ -466,7 +456,7 @@ interface Meta {
   seed: number;
   models: { extractor: string; consolidator: string; answer: string; judge: string; embedder: string };
   answerMode: "recall" | "reflect" | "reflect-counts";
-  setup: { tally: string; sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reflectSkill: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; reusedIngestion: boolean };
+  setup: { tally: string; sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; reusedIngestion: boolean };
 }
 
 function report(meta: Meta, s: Summary): string {
@@ -488,7 +478,7 @@ ${rows.join("\n")}
 
 Tokens — extract ${s.tokens.extract.inputTokens}/${s.tokens.extract.outputTokens}, consolidate ${s.tokens.consolidate.inputTokens}/${s.tokens.consolidate.outputTokens}, answer ${s.tokens.answer.inputTokens}/${s.tokens.answer.outputTokens}, judge ${s.tokens.judge.inputTokens}/${s.tokens.judge.outputTokens} (in/out).
 Latency — retain p50 ${s.latencyMs.retainP50} ms, p95 ${s.latencyMs.retainP95} ms; recall p50 ${s.latencyMs.recallP50} ms, p95 ${s.latencyMs.recallP95} ms.
-Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — tally ${meta.setup.tally}, sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reflect skill ${meta.setup.reflectSkill}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
+Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — tally ${meta.setup.tally}, sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
 Models — ${Object.entries(meta.models).map(([k, v]) => `${k} \`${v}\``).join(", ")}. Seed ${meta.seed}.
 `;
 }
