@@ -62,13 +62,13 @@ open until you want to release.
 Not ready? Leave the run waiting, or **Reject** it. Nothing is published. The next push to `main`
 starts a new run that waits again.
 
-## One-time setup (already done; here to check or redo)
+## One-time setup (to check or redo)
 
 | Where | Setting |
 |---|---|
 | GitHub → Settings → Actions → General → Workflow permissions | **Allow GitHub Actions to create and approve pull requests**: on. Without it, the Version packages pull request can't be opened. |
 | GitHub → Settings → Environments → **npm** | Required reviewer: the maintainer. Deployment branches: **main** only. |
-| npmjs.com → the package → Settings → **Trusted Publisher** | GitHub Actions; repository `rogueturnip/agent-memory-engine`; workflow **`release.yml`**; environment **`npm`**; allowed to **publish**. |
+| npmjs.com → the package → Settings → **Trusted Publisher** | GitHub Actions; repository `rogueturnip/agent-memory-engine`; workflow **`release.yml`**; environment **`npm`**; allowed to **publish** (not only stage publish). Needs your npm login, so a maintainer sets it. |
 
 The trusted publisher names the workflow file and the environment, so don't rename
 `release.yml` or the `npm` environment without updating it.
@@ -81,5 +81,5 @@ The trusted publisher names the workflow file and the environment, so don't rena
 | The version job fails with "GitHub Actions is not permitted to create or approve pull requests" | The workflow-permissions setting above is off. Turn it on, then **Re-run failed jobs**. |
 | The publish job fails with 403 or "not authorized" from npm | The trusted publisher doesn't match: the workflow file, the environment `npm`, or publish not allowed. Fix it on npmjs.com and re-run. |
 | The publish job fails in the checks | The release is blocked by a failing test or build on `main`. Fix it in a pull request; the next push to `main` re-runs the release. |
-| Published, but no GitHub Release | Re-run the publish job: a version already on npm is skipped, and the tag and Release are retried. |
+| Published, but no tag or GitHub Release | Re-running won't help: once the version is on npm, the workflow has nothing to publish. Make them by hand: `git tag v<version> <commit> && git push origin v<version>`, then `gh release create v<version> --notes-file <that version's CHANGELOG section>`. |
 | A release has a mistake | npm versions can't be replaced. Fix it in a pull request with a **patch** changeset and release again. |
