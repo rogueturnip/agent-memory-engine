@@ -94,6 +94,28 @@ What these numbers are not:
 - **The sample is small.** 20 questions, three runs. Expect a few points either way on a larger
   draw.
 
+### On a laptop, for free
+
+Release 0.2.0, every model local through Ollama, $0: Gemma 4 26B (a mixture-of-experts model)
+extracts, consolidates and answers, `embeddinggemma` embeds, and Qwen3-32B grades with
+LongMemEval's own prompt. Oracle variant, 50 questions no tuning ever used, drawn to match the
+benchmark's mix of question types:
+
+| How it answers | Correct |
+|---|---|
+| **Reflect** (`engine.reflect`: several searches, then one answer from everything found) | **88, 88 and 90%** by run |
+| One recall and one answer, with the ledger and the words behind each memory (`sourceExcerpts`) | 84 and 86% |
+| One recall and one answer, with the ledger | 76 and 74% |
+| One recall and one answer | 64 and 74% |
+
+- **For scale:** the LongMemEval paper gives GPT-4o 87.0% on the oracle variant (92.4% with
+  chain-of-note), and Llama 3.1 70B 74.4%. Reflect on a local 26B model is level with GPT-4o.
+- **What a small model loses** is mostly at storing time: a cost, a trip's length or a name left
+  out of the fact. Reflect gets it back by searching again and reading the words a memory came
+  from; the one-pass answer by quoting them.
+- **Not the same grader as the paper's** (GPT-4o), and 50 questions is about ±9 points at 95%
+  confidence.
+
 ### At scale
 
 `scripts/eval-scale.ts` stores synthetic facts with no model calls (`chunks` mode, a local
@@ -565,12 +587,12 @@ differ:
 | Where it came from | Each memory names its thread, document or external source | Semantic recall returns the messages; OM links to sources only in retrieval mode |
 | Erasure | Export and erase one person across a tenant | Delete threads and messages |
 | Cost while storing | One extraction call per turn (any model you choose) | OM runs its Observer and Reflector as the thread grows |
-| LongMemEval (published) | 93% on the oracle variant, 20 held-out questions (below) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
+| LongMemEval (published) | Oracle variant, held-out questions: 93% on Haiku 5.5 (20); 88–90% on a local Gemma 4 26B (50) (above) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
 
 Mastra's figures are its own (mastra.ai/research/observational-memory, February 2026), on the
 harder S variant, the full 500 questions and a different judge. This engine's are on the oracle
-variant and a small sample, so the two scores are **not comparable**. An S-variant run is still to
-come; the full 500 questions cost about $350–600 to store.
+variant and a smaller sample, so the two scores are **not comparable**. An S-variant run on local
+models is planned for 0.3.0.
 
 ### Recalled memory is information, not instructions
 
