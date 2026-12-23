@@ -117,8 +117,10 @@ const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").tri
 /**
  * One row per thing. A thing told in several conversations, or written as several facts, comes
  * back as several rows ("digital marketing workshop" five times, once with its $500): rows of
- * the same kind whose item names match, or where one name holds the other ("writing workshop",
- * "writing workshop at a literary festival"), are one thing. The merged row keeps the figure
+ * the same kind whose item names match, where one name holds the other ("writing workshop",
+ * "writing workshop at a literary festival"), or where one row's fact names the other's item,
+ * are one thing; so are rows of different kinds naming the same thing ("bookshelf" bought,
+ * "IKEA bookshelf" assembled) when at most one gives a figure. The merged row keeps the figure
  * someone gave, the fullest name, and the date of the row with the figure (else the earliest).
  * Two different things with the same name ("coffee" bought twice) would be merged too: a
  * small model telling those apart from repeats did worse than this rule on real conversations.
@@ -128,9 +130,23 @@ export function mergeRows(rows: readonly TallyRow[]): TallyRow[] {
   for (const r of rows) {
     const name = norm(r.tally.item);
     const same = out.find((o) => {
-      if (o.tally.kind !== r.tally.kind || o.tally.status !== r.tally.status) return false;
+      if (o.tally.status !== r.tally.status) return false;
       const other = norm(o.tally.item);
-      return other === name || ` ${other} `.includes(` ${name} `) || ` ${name} `.includes(` ${other} `);
+      if (o.tally.kind !== r.tally.kind) {
+        // Bought, then assembled: one bookshelf. Across kinds only the same thing by its last
+        // word ("IKEA bookshelf", "bookshelf"), and never two figures, which may both count.
+        if (o.tally.amount !== null && r.tally.amount !== null) return false;
+        return other === name || ` ${other}`.endsWith(` ${name}`) || ` ${name}`.endsWith(` ${other}`);
+      }
+      // Within a kind, a repeat may name the thing by another part of it: "wobbly leg" and
+      // "kitchen table leg", where the second's fact says "fixed a wobbly leg on their kitchen table".
+      return (
+        other === name ||
+        ` ${other} `.includes(` ${name} `) ||
+        ` ${name} `.includes(` ${other} `) ||
+        ` ${norm(o.text)} `.includes(` ${name} `) ||
+        ` ${norm(r.text)} `.includes(` ${other} `)
+      );
     });
     if (!same) {
       out.push({ ...r, tally: { ...r.tally } });

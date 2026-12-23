@@ -251,6 +251,36 @@ describe("one row per thing", () => {
     ]);
   });
 
+  it("one piece of furniture bought and assembled, or one repair told two ways, is one thing", async () => {
+    // The rows the ledger returned for "how many pieces of furniture did I buy, assemble, sell or fix" (answer: 4).
+    const said = (item: string, kind: string, text: string, at: string): TallyRow => ({
+      id: item,
+      text,
+      at,
+      tally: { kind, item, status: "done", amount: null, unit: null, quantity: null },
+      told: 1,
+    });
+    const merged = mergeRows([
+      said("IKEA bookshelf", "assembly", "The user assembled an IKEA bookshelf for their home office.", "2023-03-01T00:00:00Z"),
+      said("Casper mattress", "purchase", "The user ordered a Casper mattress.", "2023-05-15T00:00:00Z"),
+      said("wooden coffee table with metal legs", "purchase", "The user purchased a wooden coffee table with metal legs from West Elm.", "2023-05-18T00:00:00Z"),
+      said("kitchen table leg", "repair", "The user fixed a wobbly leg on their kitchen table by tightening a screw with a screwdriver.", "2023-05-20T00:00:00Z"),
+      said("bookshelf", "purchase", "The user has a new bookshelf in their home office.", "2023-05-26T00:00:00Z"),
+      said("wobbly leg", "repair", "The user fixed a wobbly leg.", "2023-05-30T00:00:00Z"),
+      // Not the same things: a screwdriver named in the repair's words, and a table that is not the coffee table.
+      said("screwdriver", "purchase", "The user bought a screwdriver.", "2023-05-21T00:00:00Z"),
+      said("table", "sale", "The user sold a table.", "2023-05-22T00:00:00Z"),
+    ]);
+    expect(merged.map((r) => [r.tally.item, r.told])).toEqual([
+      ["IKEA bookshelf", 2],
+      ["Casper mattress", 1],
+      ["wooden coffee table with metal legs", 1],
+      ["kitchen table leg", 2],
+      ["screwdriver", 1],
+      ["table", 1],
+    ]);
+  });
+
   it("does not merge names that only share part of a word, or things of different status", () => {
     const planned = { ...row("art class", null), tally: { ...row("art class", null).tally, status: "planned" as const } };
     expect(mergeRows([row("art class", null), row("smart classroom", null), planned])).toHaveLength(3);
