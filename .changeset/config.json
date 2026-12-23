@@ -1,8 +1,12 @@
 {
   "$schema": "https://unpkg.com/@changesets/config/schema.json",
-  "changelog": ["@changesets/changelog-github", { "repo": "rogueturnip/agent-memory-engine" }],
+  "changelog": [
+    "@changesets/changelog-github",
+    {
+      "repo": "rogueturnip/agent-memory-engine"
+    }
+  ],
   "commit": false,
   "access": "public",
-  "baseBranch": "main",
-  "stagedPublishing": true
+  "baseBranch": "main"
 }
