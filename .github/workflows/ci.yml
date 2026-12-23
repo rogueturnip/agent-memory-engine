@@ -13,6 +13,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changeset:
+    # A pull request that changes what the package does says how: a changeset with the bump and the
+    # release note (.changeset/README.md). Docs, evals, specs and CI changes need none. The
+    # "Version packages" pull request itself consumes the changesets, so it is exempt.
+    name: changeset
+    if: github.event_name == 'pull_request' && github.head_ref != 'changeset-release/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - name: A changeset when the package changes
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git diff --name-only "$BASE"...HEAD)
+          if ! echo "$changed" | grep -qE '^(src/|skills/|tsdown\.config\.ts$|package\.json$)'; then
+            echo "No package change: no changeset needed."; exit 0
+          fi
+          if ! echo "$changed" | grep -E '^\.changeset/[^/]+\.md$' | grep -qv '^\.changeset/README\.md$'; then
+            echo "::error::This pull request changes the package. Add a changeset: bunx changeset (see .changeset/README.md)."
+            exit 1
+          fi
+          bunx changeset status --since="$BASE"
+
   check:
     name: check (Node ${{ matrix.node }})
     runs-on: ubuntu-latest

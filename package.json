@@ -1,6 +1,6 @@
 {
   "name": "@rogueturnip/agent-memory-engine",
-  "version": "0.2.0",
+  "version": "0.1.2",
   "description": "Long-term memory for Mastra agents over Postgres: retain, recall, reflect, observations and mental models, with tenant and per-person isolation enforced by row-level security.",
   "license": "MIT",
   "type": "module",
@@ -57,6 +57,8 @@
     "eval:longmemeval": "bun scripts/eval-longmemeval.ts",
     "eval:community": "bun scripts/eval-community.ts",
     "eval:scenarios": "bun scripts/eval-scenarios.ts",
+    "changeset": "changeset",
+    "release": "changeset publish",
     "prepublishOnly": "bun run check"
   },
   "dependencies": {
@@ -83,6 +85,8 @@
     }
   },
   "devDependencies": {
+    "@changesets/changelog-github": "^2.0.1",
+    "@changesets/cli": "^3.2.0",
     "@electric-sql/pglite": "0.5.10",
     "@electric-sql/pglite-pgvector": "0.0.11",
     "@eslint/js": "^10.0.1",

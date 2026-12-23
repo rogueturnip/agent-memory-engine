@@ -1,36 +1,101 @@
 name: Release
 
-# Stages a release on npm when a version tag is pushed (git tag v0.2.0 && git push origin v0.2.0);
-# a maintainer approves it with 2FA to publish it.
+# Releases are written by Changesets, never by hand.
+#
+# Every pull request that changes the package carries a changeset (.changeset/*.md: the bump and
+# the release note). On each push to main this workflow does one of two things:
+#
+#   version  Changesets are waiting: open or update the "Version packages" pull request, which
+#            writes package.json's version and the CHANGELOG (each note linked to its pull
+#            request) and deletes the changesets.
+#   publish  That pull request was merged, so main's version is not on npm yet: run the checks,
+#            stage the release on npm, push the v<version> tag, and create the GitHub Release
+#            with the CHANGELOG entry as its notes.
+#
+# Staged publishing through npm trusted publishing: npm checks this workflow's OIDC identity (the
+# trusted publisher names this file, release.yml), so no token is stored anywhere, and provenance
+# comes with it. The trusted publisher allows only "npm stage publish", so CI can only stage a
+# release. It goes public when a maintainer approves it with 2FA: `npm stage list`, then
+# `npm stage approve <stage-id>`. A version already staged and waiting is skipped, not staged twice.
+
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: read
-  id-token: write # npm provenance
 
 jobs:
-  publish:
+  mode:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - id: select
+        uses: changesets/action/select-mode@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+
+  version:
+    needs: mode
+    if: needs.mode.outputs.mode == 'version'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - run: bun install --frozen-lockfile
+      - uses: changesets/action/version@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          commit-message: "Version packages"
+          pr-title: "Version packages"
+        env:
+          # The changelog links each note to its pull request and author through the GitHub API.
+          GITHUB_TOKEN: ${{ github.token }}
+
+  publish:
+    needs: mode
+    if: needs.mode.outputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write # the tag and the GitHub Release
+      id-token: write # npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
       - run: bun install --frozen-lockfile
-      - name: Tag matches package.json version
-        run: test "v$(node -p 'require("./package.json").version')" = "$GITHUB_REF_NAME"
       - run: bun run check
       - run: bun run check:consumer
-      # Staged publishing through trusted publishing. npm checks this workflow's OIDC identity,
-      # so no token is stored anywhere; provenance comes with it. The trusted publisher allows
-      # only "npm stage publish" (npmjs.com → package settings → Trusted Publisher), so CI can
-      # only stage a release. It goes public when a maintainer approves it with 2FA:
-      # `npm stage list`, then `npm stage approve <stage-id>`, or the package page on npmjs.com.
-      # Needs npm 12, newer than the one Node 22 ships with.
+      # npm stage publish needs npm 12, newer than the one Node 22 ships with.
       - run: npm install -g npm@^12.2.3
-      - run: npm stage publish --access public
+      - id: publish
+        uses: changesets/action/publish@8e7ff653316c02f4d48119ea3c54515d9625d65a # v2.2.0
+        with:
+          script: bun run release
+          create-github-releases: true
+      - if: steps.publish.outputs.published == 'true'
+        run: |
+          {
+            echo "### Staged on npm: waiting for approval"
+            echo
+            echo '${{ steps.publish.outputs.published-packages }}'
+            echo
+            echo 'Approve with 2FA: `npm stage list`, then `npm stage approve <stage-id>`.'
+          } >> "$GITHUB_STEP_SUMMARY"
