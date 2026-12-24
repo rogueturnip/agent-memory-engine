@@ -1,5 +1,5 @@
 import { Agent } from "@mastra/core/agent";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createMemoryEngine, type MemoryEngine } from "../engine";
 import { RequestContext } from "@mastra/core/request-context";
 import { loadConversation, memoryInputProcessor, memoryOutputProcessor, memoryReflectTool, type ConversationStore } from "../mastra";
@@ -79,9 +79,9 @@ describe("remember across conversations", () => {
     const first = await chat(resident, "Just so you know, my dog is called Biscuit.");
     expect(first).not.toContain("<memories>");
 
-    // The host's queue consumer runs the queued retain.
-    const retainJob = sent.find((m) => m.kind === "retain");
-    expect(retainJob).toBeDefined();
+    // The host's queue consumer runs the queued retain. It is queued fire-and-forget, so wait for
+    // it: a fixed pause was too short on a busy CI server.
+    const retainJob = await vi.waitFor(() => sent.find((m) => m.kind === "retain") ?? Promise.reject(new Error("no retain queued yet")), { timeout: 5_000, interval: 10 });
     expect(await engine.operations.run(retainJob!.id)).toBe("completed");
 
     // Conversation 2, same resident: the fact arrives in the agent's prompt.
