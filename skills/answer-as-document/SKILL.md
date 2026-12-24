@@ -1,23 +1,27 @@
 ---
 name: answer-as-document
-description: How to return the answer as a structured document of sections, for a knowledge page.
+description: How to write the answer as a markdown document of sections, for a knowledge page.
 metadata:
-  version: 1
+  version: 2
 ---
 
-This answer becomes a knowledge page, so `done` takes a `document` instead of `answer`:
+This answer becomes a knowledge page. Write it as markdown, one section per heading:
 
-```json
-{"sections": [{"heading": "Pool", "level": 2, "blocks": ["One paragraph.", "- a list\n- of items"]}]}
+```markdown
+## Pool
+
+One paragraph.
+
+- a list
+- of items
 ```
 
-- `sections` is always an array, even with one section.
-- `heading` is plain text, without `#`. `level` defaults to 2.
-- One block per paragraph, list, table or code fence. A heading never goes inside a block.
+- Every section starts with a heading (`##`, or `###` for a subsection), with its text below.
+- Nothing goes before the first heading, and every heading has text under it.
+- One paragraph, list, table or code fence per block, separated by a blank line.
 - Keep the full detail. Prefer more blocks over summarising.
 
 ## Never
 
-- Never write a markdown document instead of sections.
-- Never emit a bare section object without the `sections` array around it.
 - Never shorten into a terse summary — the page is read in place of the evidence.
+- Never wrap the page in JSON.
