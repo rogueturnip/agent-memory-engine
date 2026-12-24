@@ -37,6 +37,9 @@ One new migration: `0010_tally`. Apply it before deploying this version.
 - **The words behind a memory.** `sourceExcerpts` quotes the turns each memory came from, by
   speaker and date, following a summary to the facts it was built from. It is off by default.
 - **`embedQuery`**: an optional query embedder, for models that mark queries apart.
+- **Migrating two databases on one server at once** no longer fails: both could find the
+  `memory_rls` role missing and the second create failed. Losing that race now just means the role
+  is there.
 - **Sturdier with small models.**
   - Extraction salvages facts from a partly broken reply.
   - Reflect re-asks when its final call's JSON is broken, and writes again when synthesis comes

@@ -20,7 +20,12 @@ export * from "../src/testing/index";
 
 const URL_VAR = "MEMORY_TEST_DATABASE_URL";
 const APP_PASSWORD = "app_login";
-/** Roles are cluster-wide, so concurrent test workers set them up one at a time. */
+/**
+ * Roles are cluster-wide, so concurrent test workers set them up one at a time. An advisory lock
+ * belongs to the database it is taken in, and every test has a database of its own, so the lock is
+ * taken in the server's own database: taken in the new one, it never made two workers wait, and
+ * two of them created `memory_rls` at once.
+ */
 const SETUP_LOCK = 724_001;
 
 function serverUrl(): URL {
@@ -51,10 +56,12 @@ export async function createTestDatabase(opts: { dimensions?: number; dataDir?: 
     await admin.end();
   }
 
+  const lock = new pg.Client({ connectionString: url.toString() });
   const setup = new pg.Client({ connectionString: withDatabase(url, name) });
+  await lock.connect();
   await setup.connect();
   try {
-    await setup.query(`SELECT pg_advisory_lock(${SETUP_LOCK})`);
+    await lock.query(`SELECT pg_advisory_lock(${SETUP_LOCK})`);
     await setup.query(renderAll({ dimensions: opts.dimensions ?? TEST_DIMENSIONS }));
     await setup.query(`
       DO $$ BEGIN
@@ -67,8 +74,8 @@ export async function createTestDatabase(opts: { dimensions?: number; dataDir?: 
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA memory TO ${APP_LOGIN_ROLE};
     `);
   } finally {
-    await setup.query(`SELECT pg_advisory_unlock(${SETUP_LOCK})`).catch(() => undefined);
-    await setup.end();
+    await lock.query(`SELECT pg_advisory_unlock(${SETUP_LOCK})`).catch(() => undefined);
+    await Promise.all([lock.end(), setup.end()]);
   }
 
   const superPool = new pg.Pool({ connectionString: withDatabase(url, name), max: 2 });
