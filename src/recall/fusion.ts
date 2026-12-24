@@ -1,3 +1,4 @@
+import type { EarlierVersion } from "../supersession";
 import { invalidInput } from "../errors";
 import { countTokens, truncateToTokens } from "../tokens";
 import { RECALL_CONSTANTS as K, type Arm, type FactType, type RecencyMode, type StrategyBoosts } from "./types";
@@ -126,6 +127,8 @@ export interface UnitPayload {
   sourceMemoryIds: string[];
   /** `active` (also when absent), or history a recall asked for (`include.history`). */
   status?: FactStatus;
+  /** What a correction replaced, when this fact is the correction (read as the viewer). */
+  earlier?: EarlierVersion[];
 }
 
 const MONTHS = [

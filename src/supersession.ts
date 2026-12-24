@@ -53,6 +53,35 @@ export async function withHistory<T>(tx: Tx, fn: () => Promise<T>): Promise<T> {
   }
 }
 
+/** What a correction replaced: the earlier fact and the words that corrected it. */
+export interface EarlierVersion {
+  text: string;
+  statement: string | null;
+}
+
+/**
+ * For each of `ids` that a correction made current, what it replaced, oldest first. Read as the
+ * transaction's viewer: an earlier fact they may not see is not shown, nor is the correction's
+ * wording. Only corrections count: a revised document's old version is not a claim anyone took
+ * back, and a retraction has nothing current in its place.
+ */
+export async function earlierVersions(tx: Tx, scope: MemoryScope, ids: readonly string[]): Promise<Map<string, EarlierVersion[]>> {
+  const out = new Map<string, EarlierVersion[]>();
+  if (ids.length === 0) return out;
+  const { rows } = await withHistory(tx, () =>
+    tx.query<{ new_id: string; text: string; statement: string | null }>(
+      `SELECT s.new_id::text AS new_id, u.text, s.statement
+         FROM memory.memory_supersessions s
+         JOIN memory.memory_units u ON u.tenant_id = s.tenant_id AND u.bank_id = s.bank_id AND u.id = s.old_id
+        WHERE s.tenant_id = $1 AND s.bank_id = $2 AND s.kind = 'corrects' AND s.new_id = ANY ($3::uuid[])
+        ORDER BY s.created_at, u.created_at`,
+      [scope.tenantId, scope.bankId, [...ids]],
+    ),
+  );
+  for (const r of rows) out.set(r.new_id, [...(out.get(r.new_id) ?? []), { text: r.text, statement: r.statement }]);
+  return out;
+}
+
 async function mark(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Supersession): Promise<string[]> {
   const { rows } = await tx.query<{ id: string }>(
     `UPDATE memory.memory_units SET status = $4, updated_at = now()

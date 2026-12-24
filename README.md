@@ -752,6 +752,13 @@ instead, or **retracted** in the words of the person who withdrew it, and the ol
 history: recall skips it unless asked (`include: { history: true }`), and a person's export
 includes it, marked. Retaining a document again supersedes its old facts the same way.
 
+A correction said in conversation counts too. When someone tells your agent "actually it's
+Denver, not Boulder", retain finds the stored fact they mean, among those they can see, and
+supersedes it. When no stored fact is plainly the one meant, nothing is superseded and the new
+fact is simply stored. A value that changed over time ("my new personal best is 25:50") is not a
+correction: it is a new fact with its own date. Recall shows a correction with what it replaced.
+Pass `corrections: "off"` to `retain` to store what was said and nothing more.
+
 Because nothing is rewritten, memory can be read **as known at any moment**: what the engine
 knew then. Pass `knownAt` to `recall`, `tally` or `reflect`. Only facts said by then count, each
 as it stood then: a fact corrected later is current again, and one corrected by then is not. It
