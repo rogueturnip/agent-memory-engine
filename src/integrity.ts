@@ -209,84 +209,117 @@ interface Recorded {
   forgottenAt: string | null;
 }
 
+/** One chain entry as stored, and as an archive carries it. `at` is UTC text to the millisecond. */
+export interface ChainEntry {
+  seq: number;
+  unit_id: string;
+  kind: Kind;
+  content_hash: string;
+  keyed: boolean;
+  hash: string;
+  at: string;
+}
+
 /** Replay the bank's chain against its facts as they are now. Read-only. */
 export async function verify(pool: SqlPool, scope: MemoryScope, chain: Chain): Promise<VerifyReport> {
-  const plain = createChain();
   return withScope(pool, scope, SYSTEM, async (tx) => {
     const bank = await tx.query<{ integrity: string }>(`SELECT integrity FROM memory.memory_banks WHERE tenant_id = $1 AND bank_id = $2`, [scope.tenantId, scope.bankId]);
-    const sealed = bank.rows[0]?.integrity !== "unsealed";
-    const { rows: entries } = await tx.query<{ seq: string; unit_id: string; kind: Kind; content_hash: string; keyed: boolean; hash: string; at: unknown }>(
-      `SELECT c.seq::text AS seq, c.unit_id::text AS unit_id, c.kind, c.content_hash, c.keyed, c.hash, ${utc("c.at")} AS at
-         FROM memory.memory_chain c WHERE c.tenant_id = $1 AND c.bank_id = $2 ORDER BY c.seq`,
-      [scope.tenantId, scope.bankId],
-    );
+    const entries = await readChain(tx, scope);
     const facts = await readFacts(tx, scope, null);
-
-    let broken: number | null = null;
-    let needsKey = false;
-    let sawKeyed = false;
-    let prev = "";
-    const recorded = new Map<string, Recorded>();
-    entries.forEach((r, i) => {
-      const seq = Number(r.seq);
-      const e: Event = { unitId: r.unit_id, kind: r.kind, contentHash: r.content_hash };
-      const at = String(r.at);
-      // An entry out of order, a keyed chain that drops back to plain hashes, or a hash that does
-      // not follow from the one before: the chain was edited here.
-      let follows = seq === i + 1 && !(sawKeyed && !r.keyed);
-      if (r.keyed && !chain.keyed) needsKey = true;
-      else follows &&= link(r.keyed ? chain.digest : plain.digest, prev, seq, e, r.keyed, at) === r.hash;
-      if (!follows && broken === null) broken = seq;
-      sawKeyed ||= r.keyed;
-      prev = r.hash;
-
-      const was = recorded.get(r.unit_id);
-      if (r.kind === "insert") recorded.set(r.unit_id, { content: r.content_hash, keyed: r.keyed, status: "active", forgottenAt: null });
-      else if (was && r.kind === "status") {
-        const d = r.keyed ? chain.digest : plain.digest;
-        was.status = ["superseded", "retracted"].find((s) => d(`${r.unit_id}\n${s}`) === r.content_hash) ?? "unknown";
-      } else if (r.kind === "tombstone") recorded.set(r.unit_id, { ...(was ?? { content: r.content_hash, keyed: r.keyed, status: "active" }), forgottenAt: at });
-    });
-
-    const changed: VerifyReport["changed"] = [];
-    const unchained: string[] = [];
-    let unsealed = 0;
-    const present = new Set<string>();
-    for (const f of facts) {
-      const id = f.id as string;
-      present.add(id);
-      const rec = recorded.get(id);
-      if (!rec) {
-        if (sealed) unchained.push(id);
-        else unsealed++;
-        continue;
-      }
-      if (rec.forgottenAt) {
-        changed.push({ id, what: "forgotten" }); // forgotten, yet here again
-        continue;
-      }
-      if (rec.keyed && !chain.keyed) continue; // needsKey says why it went unchecked
-      if ((rec.keyed ? chain.digest : plain.digest)(canonical(f)) !== rec.content) changed.push({ id, what: "content" });
-      else if (f.status !== rec.status) changed.push({ id, what: "status" });
-    }
-    const missing = [...recorded].filter(([id, r]) => !r.forgottenAt && !present.has(id)).map(([id]) => id);
-    const forgotten = [...recorded].filter(([, r]) => r.forgottenAt).map(([id, r]) => ({ id, at: r.forgottenAt! }));
-    const last = entries.at(-1);
-    return {
-      ok: sealed && broken === null && !needsKey && changed.length === 0 && missing.length === 0 && unchained.length === 0,
-      sealed,
-      entries: entries.length,
-      facts: facts.length,
-      head: last ? { seq: Number(last.seq), hash: last.hash } : null,
-      broken,
-      changed,
-      missing,
-      unchained,
-      unsealed,
-      forgotten,
-      needsKey,
-    };
+    return replay(chain, entries, facts, bank.rows[0]?.integrity !== "unsealed");
   });
+}
+
+/** The bank's chain, in order. */
+export async function readChain(tx: Tx, scope: MemoryScope): Promise<ChainEntry[]> {
+  const { rows } = await tx.query<Omit<ChainEntry, "seq"> & { seq: string }>(
+    `SELECT c.seq::text AS seq, c.unit_id::text AS unit_id, c.kind, c.content_hash, c.keyed, c.hash, ${utc("c.at")} AS at
+       FROM memory.memory_chain c WHERE c.tenant_id = $1 AND c.bank_id = $2 ORDER BY c.seq`,
+    [scope.tenantId, scope.bankId],
+  );
+  return rows.map((r) => ({ ...r, seq: Number(r.seq) }));
+}
+
+/**
+ * Check an exported bank before it is imported: the same replay `verify` runs, over the
+ * archive's own chain and facts. `facts` are the archive's fact rows (never observations) with
+ * the source scope put back, since the hashes were taken where the facts were written.
+ */
+export function verifyRows(chain: Chain, entries: readonly ChainEntry[], facts: readonly Record<string, unknown>[], sealed: boolean): VerifyReport {
+  const iso = (v: unknown) => (v === null || v === undefined ? null : new Date(String(v)).toISOString());
+  const rows = facts.map((f) => {
+    const r: Record<string, unknown> = { ...f };
+    for (const c of TIMES) r[c] = iso(f[c]);
+    return r as FactRow;
+  });
+  return replay(chain, entries.map((e) => ({ ...e, seq: Number(e.seq), at: new Date(e.at).toISOString() })), rows, sealed);
+}
+
+/** The one check: the chain must follow link by link, and every fact must be as it records. */
+function replay(chain: Chain, entries: readonly ChainEntry[], facts: readonly FactRow[], sealed: boolean): VerifyReport {
+  const plain = createChain();
+  let broken: number | null = null;
+  let needsKey = false;
+  let sawKeyed = false;
+  let prev = "";
+  const recorded = new Map<string, Recorded>();
+  entries.forEach((r, i) => {
+    const e: Event = { unitId: r.unit_id, kind: r.kind, contentHash: r.content_hash };
+    // An entry out of order, a keyed chain that drops back to plain hashes, or a hash that does
+    // not follow from the one before: the chain was edited here.
+    let follows = r.seq === i + 1 && !(sawKeyed && !r.keyed);
+    if (r.keyed && !chain.keyed) needsKey = true;
+    else follows &&= link(r.keyed ? chain.digest : plain.digest, prev, r.seq, e, r.keyed, r.at) === r.hash;
+    if (!follows && broken === null) broken = r.seq;
+    sawKeyed ||= r.keyed;
+    prev = r.hash;
+
+    const was = recorded.get(r.unit_id);
+    if (r.kind === "insert") recorded.set(r.unit_id, { content: r.content_hash, keyed: r.keyed, status: "active", forgottenAt: null });
+    else if (was && r.kind === "status") {
+      const d = r.keyed ? chain.digest : plain.digest;
+      was.status = ["superseded", "retracted"].find((st) => d(`${r.unit_id}\n${st}`) === r.content_hash) ?? "unknown";
+    } else if (r.kind === "tombstone") recorded.set(r.unit_id, { ...(was ?? { content: r.content_hash, keyed: r.keyed, status: "active" }), forgottenAt: r.at });
+  });
+
+  const changed: VerifyReport["changed"] = [];
+  const unchained: string[] = [];
+  let unsealed = 0;
+  const present = new Set<string>();
+  for (const f of facts) {
+    const id = f.id as string;
+    present.add(id);
+    const rec = recorded.get(id);
+    if (!rec) {
+      if (sealed) unchained.push(id);
+      else unsealed++;
+      continue;
+    }
+    if (rec.forgottenAt) {
+      changed.push({ id, what: "forgotten" }); // forgotten, yet here again
+      continue;
+    }
+    if (rec.keyed && !chain.keyed) continue; // needsKey says why it went unchecked
+    if ((rec.keyed ? chain.digest : plain.digest)(canonical(f)) !== rec.content) changed.push({ id, what: "content" });
+    else if (f.status !== rec.status) changed.push({ id, what: "status" });
+  }
+  const missing = [...recorded].filter(([id, r]) => !r.forgottenAt && !present.has(id)).map(([id]) => id);
+  const forgotten = [...recorded].filter(([, r]) => r.forgottenAt).map(([id, r]) => ({ id, at: r.forgottenAt! }));
+  const last = entries.at(-1);
+  return {
+    ok: sealed && broken === null && !needsKey && changed.length === 0 && missing.length === 0 && unchained.length === 0,
+    sealed,
+    entries: entries.length,
+    facts: facts.length,
+    head: last ? { seq: last.seq, hash: last.hash } : null,
+    broken,
+    changed,
+    missing,
+    unchained,
+    unsealed,
+    forgotten,
+    needsKey,
+  };
 }
 
 /**

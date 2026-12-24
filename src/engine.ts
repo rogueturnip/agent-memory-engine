@@ -40,7 +40,7 @@ import {
 import type { TagFilter } from "./recall/types";
 import { auditLog, correctFact, listFacts, retractFact, type CuratedFact, type Curator, type ListOptions } from "./curation";
 import { applyManifest, exportManifest, validateManifest, type ApplyResult, type Manifest } from "./mental-models/templates";
-import { exportBank, importBank, type ImportResult, type MemoryArchive } from "./transfer";
+import { exportBank, importBank, type ImportOptions, type ImportResult, type MemoryArchive } from "./transfer";
 import { createDirective, deleteDirective, listDirectives, updateDirective, type Directive, type DirectiveInput } from "./reflect/directives";
 import { withDiscovery, withScope, type SqlPool } from "./db";
 import { exportPerson, forgetPerson, type ForgetResult, type PersonMemoryExport } from "./people";
@@ -270,7 +270,7 @@ export interface MemoryEngine {
   };
   transfer: {
     export(scope: MemoryScope): Promise<MemoryArchive>;
-    import(scope: MemoryScope, archive: unknown, opts?: { by?: string | null }): Promise<ImportResult>;
+    import(scope: MemoryScope, archive: unknown, opts?: ImportOptions): Promise<ImportResult>;
     clone(from: MemoryScope, to: MemoryScope, opts?: { by?: string | null }): Promise<ImportResult>;
   };
   /** Bank templates: one manifest seeds or updates a bank's config, mental models and directives. */

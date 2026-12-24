@@ -767,8 +767,9 @@ type, visibility, owner, tagsâ€¦), lets its status only move forward (`active` â
 which are derived, stay rewritable.
 
 > **Upgrading from 0.2.** `edit`, `invalidate` and `revert` are gone: use `correct` and `retract`.
-> Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason;
-> an archive exported from 0.2 imports the same way.
+> Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason.
+> An archive exported from 0.2 converts the same way; since it carries no hash chain, importing it
+> needs `allowUnverified: true` (see below).
 
 ## Proving nothing changed
 
@@ -788,6 +789,14 @@ With a `key`, every entry is an HMAC under it, so nobody without the key can for
 verifies. Keep it outside the database, and pass the same one every time. Without a key the chain
 still shows tampering, unless the whole chain after some point is rewritten too; keep
 `report.head` somewhere else to catch that.
+
+A bank's archive (`memory.transfer.export`) carries its chain, and `transfer.import` and
+`transfer.clone` replay it before writing anything. An archive edited after export (a fact's
+words, its status, a fact added or taken out, an entry changed) is refused whole. A chain keyed
+under another key reads as broken, so import with the key it was exported under. The target bank
+starts a chain of its own. An archive with nothing to check it by (exported before 0.3.0, or
+from a bank not sealed yet) needs `{ allowUnverified: true }`, which the audit records. No flag
+lets through an archive that fails its check.
 
 > **Upgrading from 0.2.** Migration 12 marks existing banks unsealed: their facts have no chain
 > yet, and `verify` reports them as `unsealed`, not tampered. Call

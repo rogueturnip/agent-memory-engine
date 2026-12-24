@@ -156,8 +156,10 @@ describe("history", () => {
     const archive = await engine.transfer.export(from);
     const gone = { ...archive.tables.memory_units![0]!, id: "01900000-0000-7000-8000-00000000abcd", text: "Taken out.", invalidation_reason: "wrong", invalidated_at: "2026-01-02T00:00:00Z", entity_ids: null, causal_links: [] };
     delete (gone as Record<string, unknown>)["status"];
-    const legacy = { ...archive, tables: { ...archive.tables, memory_supersessions: [], memory_units_invalidated: [gone] } };
-    await engine.transfer.import(to, legacy);
+    // As 0.2 exported it: version 1, no chain.
+    const legacy = { ...archive, version: 1, chain: undefined, integrity: undefined, tables: { ...archive.tables, memory_supersessions: [], memory_units_invalidated: [gone] } };
+    await expect(engine.transfer.import(to, legacy)).rejects.toThrow(/allowUnverified/);
+    expect((await engine.transfer.import(to, legacy, { allowUnverified: true })).verified).toBe(false);
     // The archived fact's id is older than the kept one's: compare by text, not order.
     expect((await statuses(to)).sort((x, y) => x.text.localeCompare(y.text))).toEqual([
       { text: "Kept.", status: "active" },
