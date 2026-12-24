@@ -281,7 +281,15 @@ INSERT, DELETE.
 | `said_by` | text | yes | Who said so |
 | `statement` | text | yes | Their words |
 | `document_id` | text | yes | The correction's own document, or the revised document |
-| `created_at` | timestamptz(3) | no | |
+| `said_at` | timestamptz(3) | yes | When the change was said: the turn's own date for a conversation retained later, else when it was stored. Migration 13; null on rows written before it, which read as `created_at` |
+| `created_at` | timestamptz(3) | no | When the row was stored |
+
+**As known at a moment** (`knownAt` on recall, tally and reflect). A fact stood at moment *t* when it
+was said by then (`coalesce(mentioned_at, created_at) <= t`) and no supersession of it was said
+by then (`coalesce(said_at, created_at) <= t`). Both clocks are when things were *said*, so a
+conversation imported later reads from when it took place. An observation stands at *t* when
+every fact in its `source_memory_ids` did: observations are rewritten in place, so one that took
+in a later fact has no earlier text to show.
 
 ### 3.2a `memory_chain`: the hash chain  (NEW in 0.3.0, migration 12)
 

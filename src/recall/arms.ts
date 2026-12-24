@@ -37,6 +37,12 @@ export interface ArmFilters {
   updatedBefore: Date | null;
   /** Exact visibility, when the caller narrowed to one level. */
   visibility?: Visibility | null;
+  /**
+   * Facts as they stood at this moment (recall's `knownAt`): said by then, and not yet
+   * superseded or retracted then. Needs history readable, since a fact superseded since is
+   * history now.
+   */
+  knownAt?: Date | null;
 }
 
 interface Bound {
@@ -60,7 +66,32 @@ function windowSql(alias: string, p: Params, f: ArmFilters): string {
   }
   if (f.updatedAfter) parts.push(`${alias}.updated_at > ${p.add(f.updatedAfter.toISOString())}::timestamptz`);
   if (f.updatedBefore) parts.push(`${alias}.updated_at < ${p.add(f.updatedBefore.toISOString())}::timestamptz`);
+  if (f.knownAt) {
+    const at = p.add(f.knownAt.toISOString());
+    // An observation is rewritten in place as evidence arrives, so its past text is not kept:
+    // it stands as of a moment only when every fact it was built from stood then, which is
+    // when it says nothing that was not known yet.
+    parts.push(
+      `CASE WHEN ${alias}.fact_type <> 'observation' THEN ${factAsOf(alias, at)}` +
+        ` ELSE cardinality(${alias}.source_memory_ids) > 0 AND NOT EXISTS (SELECT 1 FROM unnest(${alias}.source_memory_ids) AS src(id)` +
+        ` WHERE NOT EXISTS (SELECT 1 FROM memory.memory_units f WHERE f.tenant_id = ${alias}.tenant_id AND f.bank_id = ${alias}.bank_id` +
+        ` AND f.id = src.id AND ${factAsOf("f", at)})) END`,
+    );
+  }
   return parts.length === 0 ? "TRUE" : parts.join(" AND ");
+}
+
+/**
+ * A fact as it stood at `at`: said by then, by when it was said, not when the row was stored (a
+ * conversation retained later, an import, was still said back then), and not superseded or
+ * retracted by anything said by then.
+ */
+export function factAsOf(alias: string, at: string): string {
+  return (
+    `(coalesce(${alias}.mentioned_at, ${alias}.created_at) <= ${at}::timestamptz` +
+    ` AND NOT EXISTS (SELECT 1 FROM memory.memory_supersessions s WHERE s.tenant_id = ${alias}.tenant_id AND s.bank_id = ${alias}.bank_id` +
+    ` AND s.old_id = ${alias}.id AND coalesce(s.said_at, s.created_at) <= ${at}::timestamptz))`
+  );
 }
 
 function tagsSql(alias: string, p: Params, f: ArmFilters): string {
@@ -357,12 +388,13 @@ function graphSql(
            AND ue.unit_id NOT IN (SELECT id FROM seed_sources))`,
       `connected AS MATERIALIZED (SELECT DISTINCT unit_id AS id FROM conn_ranked WHERE rn <= ${perEntity})`,
       // One single-element containment probe per connected source, fact_type
-      // kept out of the probe behind the MATERIALIZED fence (planner note).
+      // kept out of the probe behind the MATERIALIZED fence (planner note). It carries
+      // every column `windowSql` reads, `knownAt` included.
       `probe AS MATERIALIZED (
-        SELECT DISTINCT o.id, o.fact_type, o.source_memory_ids, o.updated_at, o.visibility, o.audience, o.owner_user_id
+        SELECT DISTINCT o.id, o.tenant_id, o.bank_id, o.fact_type, o.source_memory_ids, o.updated_at, o.created_at, o.mentioned_at, o.visibility, o.audience, o.owner_user_id
           FROM connected c
           CROSS JOIN LATERAL (
-            SELECT x.id, x.fact_type, x.source_memory_ids, x.updated_at, x.visibility, x.audience, x.owner_user_id FROM memory.memory_units x
+            SELECT x.id, x.tenant_id, x.bank_id, x.fact_type, x.source_memory_ids, x.updated_at, x.created_at, x.mentioned_at, x.visibility, x.audience, x.owner_user_id FROM memory.memory_units x
              WHERE x.tenant_id = ${t} AND x.bank_id = ${b} AND x.source_memory_ids @> ARRAY[c.id]) o)`,
       `obs_cands AS (
         SELECT pr.id, pr.source_memory_ids FROM probe pr
