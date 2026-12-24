@@ -151,16 +151,16 @@ describe("tally", () => {
     ]);
   });
 
-  it("a fact taken into the archive and put back keeps its tally", async () => {
+  it("a retracted fact is not counted, and keeps its tally as history", async () => {
     const scope = { tenantId: "org:t7", bankId: "main" };
     await told(scope, [fact("The user bought a rug for $90.", { kind: "purchase", item: "rug", amount: 90, unit: "USD" })], "2023-03-01");
     const id = (await db.superuser<{ id: string }>(`SELECT id FROM memory.memory_units WHERE tenant_id = $1`, [scope.tenantId]))[0]!.id;
-    await engine.curation.invalidate(scope, { actor: SYSTEM }, id, "checking");
-    expect((await engine.tally(scope, VIEWER, { question: "How many rugs?" })).rows).toEqual([]);
-    await engine.curation.revert(scope, { actor: SYSTEM }, id);
     picks = "1";
-    const r = await engine.tally(scope, VIEWER, { question: "How many rugs?" });
-    expect(r.totals).toEqual([{ unit: "USD", amount: 90 }]);
+    expect((await engine.tally(scope, VIEWER, { question: "How many rugs?" })).totals).toEqual([{ unit: "USD", amount: 90 }]);
+    await engine.curation.retract(scope, { actor: SYSTEM }, id, "I returned that rug, it never happened.");
+    expect((await engine.tally(scope, VIEWER, { question: "How many rugs?" })).rows).toEqual([]);
+    const [row] = await db.superuser<{ status: string; tally: { item: string } }>(`SELECT status, tally FROM memory.memory_units WHERE id = $1`, [id]);
+    expect(row).toMatchObject({ status: "retracted", tally: { item: "rug" } });
   });
 
   it("is part of a person's data export", async () => {

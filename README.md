@@ -618,8 +618,8 @@ its specialists all get `memoryInputProcessor` with the same binding. Give the o
 the agent that holds the final exchange only, so a turn isn't stored twice.
 
 For explicit "remember that…" and "forget…" requests, write small tools that call `memory.retain`
-(as the viewer, at the visibility they choose) and `memory.curation.invalidate`, and let the model
-call them.
+(as the viewer, at the visibility they choose) and `memory.curation.correct` / `retract` (with the
+person's own words), and let the model call them.
 
 ## Using it without the Mastra helpers
 
@@ -744,20 +744,31 @@ To delete a tenant's memory entirely: `memory.banks.delete(scope)`.
 
 ## Fixing what memory holds
 
-> **Changing in 0.3.0.** A memory will change only the way a person's does: someone says so in a
-> conversation. `edit`, `invalidate` and `revert` go away. A correction is a turn you `retain`,
-> which supersedes the old memory and keeps it as history. The database will refuse edits made
-> behind the engine's back, and `verify()` will show any that got through. Forgetting a person
-> or a document stays.
+A memory changes only the way a person's does: someone says so. Nothing rewrites a stored fact,
+not the engine and not a script with database access. A fact is **superseded** by what was said
+instead, or **retracted** in the words of the person who withdrew it, and the old one is kept as
+history: recall skips it unless asked (`include: { history: true }`), and a person's export
+includes it, marked. Retaining a document again supersedes its old facts the same way.
 
-`memory.curation` lets a person or an admin correct memory without SQL. Every change is audited and
-flows into what was derived from it:
+`memory.curation` is how a person or an admin says so, without SQL. Every change is audited and
+flows into what was derived from it (observations built on the fact are rebuilt):
 
-- `list(scope, actor)`: facts, newest first;
-- `edit(scope, curator, id, input)`: correct a fact;
-- `invalidate(scope, curator, id, reason)`: remove a fact, and retract observations that relied on it;
-- `revert(scope, curator, id)`: undo an invalidation;
-- `audit(scope, reader)`: who changed what, and when.
+- `list(scope, actor)`: current facts, newest first;
+- `correct(scope, curator, id, statement)`: say what is true instead. The statement is retained
+  like a conversation turn, at the fact's visibility, and the facts it yields supersede the old one;
+- `retract(scope, curator, id, statement)`: withdraw a fact ("forget I said that, it was the old
+  code"), which stays as history;
+- `audit(scope, reader)`: who said what, and when.
+
+The database enforces this. A trigger refuses any change to what a fact says (its text, dates,
+type, visibility, owner, tags…), lets its status only move forward (`active` → `superseded` or
+`retracted`), and refuses a delete outside a forget path (`people.forget`, `documents.forget`,
+`banks.delete`). Bookkeeping (consolidation marks, the vector) stays writable, and observations,
+which are derived, stay rewritable.
+
+> **Upgrading from 0.2.** `edit`, `invalidate` and `revert` are gone: use `correct` and `retract`.
+> Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason;
+> an archive exported from 0.2 imports the same way.
 
 ## Testing your integration
 

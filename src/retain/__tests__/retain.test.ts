@@ -134,14 +134,17 @@ describe("retain", () => {
     expect(ents.map((e) => e.canonical_name).sort()).toEqual(["Acme Plumbing", "boiler"]);
   });
 
-  it("re-retaining a document replaces its facts", async () => {
+  it("re-retaining a document supersedes its facts: the new version is current, the old kept as history", async () => {
     const scope = freshScope();
     const v1 = deps(() => facts({ what: "Dues are $200 a month", fact_type: "world", entities: [] }));
     await retain(v1.deps, scope, SYSTEM, { items: [{ content: "v1", documentId: "budget" }] });
     const v2 = deps(() => facts({ what: "Dues are $220 a month", fact_type: "world", entities: [] }));
     await retain(v2.deps, scope, SYSTEM, { items: [{ content: "v2", documentId: "budget" }] });
-    const units = await rows<{ text: string }>(`SELECT text FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2`, [scope.tenantId, scope.bankId]);
-    expect(units.map((u) => u.text)).toEqual(["Dues are $220 a month"]);
+    const units = await rows<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY created_at`, [scope.tenantId, scope.bankId]);
+    expect(units).toEqual([
+      { text: "Dues are $200 a month", status: "superseded" },
+      { text: "Dues are $220 a month", status: "active" },
+    ]);
   });
 
   it("re-retaining an UNCHANGED document is free: no model call, the same facts (spec §7 step 6)", async () => {

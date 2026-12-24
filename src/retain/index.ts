@@ -11,6 +11,7 @@ import { screen, type DefensePolicy } from "./defense";
 import { normaliseNames, recordEntityStats, resolveEntities, type Mention } from "./entities";
 import { extractChunk, sanitize, type ExtractedFact, type ExtractionUsage } from "./extract";
 import { causalLinks, semanticLinks, temporalLinks, writeLinks } from "./links";
+import { supersede } from "../supersession";
 import { retireObservationsCiting } from "../consolidation/cascade";
 
 /**
@@ -463,19 +464,24 @@ async function retainDocument(
 }
 
 /**
- * Replace semantics (§4.1): the outgoing version's facts, chunks and links go,
- * and so does every observation built from them (and its history) — an
- * observation must never outlive the evidence it summarised. Their other sources are marked
- * unconsolidated so the next consolidation rebuilds what still holds.
+ * A revised document (§4.1): the outgoing version's facts are superseded, never deleted. Facts
+ * are append-only (migration 11), so a host cannot rewrite what a conversation said by sending
+ * it again: the earlier version stays readable as history, and only forgetting the document
+ * removes it. Every observation built from those facts is retired (an observation must never
+ * outlive the evidence it summarised), and its other sources are marked unconsolidated so the
+ * next consolidation rebuilds what still holds. The old chunks go; the history keeps its words.
  */
 async function replaceDocument(tx: Tx, scope: MemoryScope, documentId: string): Promise<void> {
   const { rows } = await tx.query<{ id: string }>(
-    `SELECT id FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3 FOR UPDATE`,
+    `SELECT id FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3 AND fact_type <> 'observation' FOR UPDATE`,
     [scope.tenantId, scope.bankId, documentId],
   );
   // A document can hold chunks and no facts (nothing worth remembering was said), so
   // the chunks are cleared whether or not there were units.
-  if (rows.length) await retireObservationsCiting(tx, scope, rows.map((r) => r.id));
-  await tx.query(`DELETE FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3`, [scope.tenantId, scope.bankId, documentId]);
+  if (rows.length) {
+    const ids = rows.map((r) => r.id);
+    await retireObservationsCiting(tx, scope, ids);
+    await supersede(tx, scope, ids, { kind: "revised", documentId });
+  }
   await tx.query(`DELETE FROM memory.memory_chunks WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3`, [scope.tenantId, scope.bankId, documentId]);
 }

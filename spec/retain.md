@@ -160,8 +160,9 @@ Runs only on the first sub-batch of a replace or append, never with `force_reext
 7. Freshness recheck before the LLM call: if the hash moved, re-diff against the current chunks;
    identical → metadata only; still different → fall back to streaming.
 8. Extract and embed only changed+new chunks. In one transaction: lock the document row and abort
-   to streaming if its hash moved; update document metadata/body; delete changed and removed chunks
-   (cascading to their facts and links, invalidating observations derived from them); sync tags
+   to streaming if its hash moved; update document metadata/body; supersede the facts of changed
+   and removed chunks (kind `revised`; facts are append-only, data-model §3.2), retiring the
+   observations derived from them, and delete those chunks; sync tags
    and metadata on surviving facts; write the new chunks, facts and links.
    A removal-only change must still run this write, not the metadata-only path.
 

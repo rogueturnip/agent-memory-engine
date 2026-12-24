@@ -252,8 +252,9 @@ structured output.
 
 ### 4.6 Retraction pass
 
-Purpose: a fact the document cites was invalidated, deleted, or swept away with its source. The
-row is simply gone, so no watermark moves and no prompt ever mentions it.
+Purpose: a fact the document cites was superseded, retracted, or forgotten with its source. A
+reader no longer sees the row (history is hidden by row-level security), so no watermark moves and
+no prompt ever mentions it.
 
 1. Cited ids = memory-backed ids in the stored `based_on` (types `world`, `experience`,
    `observation` only — never mental-model or directive ids, which live elsewhere and would all
@@ -274,8 +275,8 @@ row is simply gone, so no watermark moves and no prompt ever mentions it.
    deferred pass keeps them, with a warning.
 7. Full mode does not need this pass: it rebuilds `based_on` from live facts.
 
-**Proactive trigger.** After a curation delete/invalidate commits (never after retain, whose
-deletes are replacements): if nothing is pending consolidation, find models in the bank that
+**Proactive trigger.** After a curation correct/retract commits (never after retain, whose
+supersessions are replacements): if nothing is pending consolidation, find models in the bank that
 auto-refresh (`refresh_after_consolidation` or `refresh_cron`) and whose grounding now has missing
 ids, and submit a refresh for each with `skip_if_in_flight`. Best effort; never fail the delete.
 When consolidation is pending, its completion hook re-checks staleness (which includes grounding).

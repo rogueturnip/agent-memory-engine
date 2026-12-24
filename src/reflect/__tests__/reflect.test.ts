@@ -395,7 +395,7 @@ describe("on-demand skills", () => {
 
 describe("answering from what was found", () => {
   /** Mark facts as the assistant's own words (chunks-mode retain stores everything as the person's). */
-  const saidByAssistant = (ids: string[]) => db.superuser(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
+  const saidByAssistant = (ids: string[]) => db.fixture(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
   const doneCall = () => model.calls.find((c) => c.toolChoice === "done")!;
 
   // One answering policy: the step that writes reflect's answer reads the same rules as a
@@ -422,7 +422,7 @@ describe("answering from what was found", () => {
       "The resident is staying at a hotel in Shinjuku.",
     ]);
     await saidByAssistant([taxi!]);
-    await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [hotel, "2025-12-01T00:00:00Z"]);
+    await db.fixture(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [hotel, "2025-12-01T00:00:00Z"]);
     let searches = 0;
     policy = (call) => {
       // Two searches that both return everything, then ready.
@@ -461,7 +461,7 @@ describe("answering from what was found", () => {
           eventDate: new Date(Date.UTC(2026, 0, 2)),
         }],
       });
-      await db.superuser(`UPDATE memory.memory_units SET text = 'You suggested a tomato and lemon juice mixture for the dog.' WHERE tenant_id = $1`, [scope.tenantId]);
+      await db.fixture(`UPDATE memory.memory_units SET text = 'You suggested a tomato and lemon juice mixture for the dog.' WHERE tenant_id = $1`, [scope.tenantId]);
     }
     const doneCalls = () => model.calls.filter((c) => c.toolChoice === "done");
     const say = (answer: string, found: boolean): ScriptedReply => ({ toolCalls: [{ name: "done", args: { answer, answer_found: found } }] });
@@ -521,8 +521,8 @@ describe("answering from what was found", () => {
   describe("between: how long between two things, counted in code", () => {
     async function twoDated(scope: MemoryScope) {
       const [holi, mass] = await remember(scope, ["The resident celebrated Holi with friends.", "The resident went to Sunday mass at St. Mary's Church."]);
-      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [holi, "2023-02-26T00:00:00Z"]);
-      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [mass, "2023-03-19T00:00:00Z"]);
+      await db.fixture(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [holi, "2023-02-26T00:00:00Z"]);
+      await db.fixture(`UPDATE memory.memory_units SET occurred_start = $2, mentioned_at = $2 WHERE id = $1`, [mass, "2023-03-19T00:00:00Z"]);
     }
     const aliases = (call: ScriptedCall) => [...new Set([...JSON.stringify(call.toolResults).matchAll(/\\?"id\\?":\\?"(f\d+)/g)].map((m) => m[1]!))];
 
@@ -563,7 +563,7 @@ describe("answering from what was found", () => {
       const scope = fresh();
       await twoDated(scope);
       const [chicago] = await remember(scope, ["The resident visited Chicago."]);
-      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, occurred_end = $3 WHERE id = $1`, [chicago, "2023-03-01T00:00:00Z", "2023-03-31T23:59:59.999Z"]);
+      await db.fixture(`UPDATE memory.memory_units SET occurred_start = $2, occurred_end = $3 WHERE id = $1`, [chicago, "2023-03-01T00:00:00Z", "2023-03-31T23:59:59.999Z"]);
       const asks = [{ from: "2023-02-26", to: "2023-03-19" }, { from: "2023-03-01", to: "2023-03-31" }, { from: "2023-03-05" }];
       let asked = false;
       policy = (call) => {
@@ -590,7 +590,7 @@ describe("answering from what was found", () => {
 
 describe("counting", () => {
   const tallied = (id: string, item: string, amount: number) =>
-    db.superuser(`UPDATE memory.memory_units SET tally = $2 WHERE id = $1`, [id, JSON.stringify({ kind: "workshop", item, status: "done", amount, unit: "USD", quantity: null })]);
+    db.fixture(`UPDATE memory.memory_units SET tally = $2 WHERE id = $1`, [id, JSON.stringify({ kind: "workshop", item, status: "done", amount, unit: "USD", quantity: null })]);
 
   // A count is done in code from the ledger: the agent asks, code merges repeats and adds up, and
   // the answer step reads the working above the memories it came from.

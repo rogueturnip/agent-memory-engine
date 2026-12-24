@@ -1,3 +1,4 @@
+import { uuidv7 } from "./ids";
 import type { SqlPool, Tx } from "./db";
 import { withScope } from "./db";
 import { conflict, invalidInput, notFound } from "./errors";
@@ -17,6 +18,9 @@ import { writeAuditRow } from "./curation";
  * its visibility — a private memory stays private to the same person in the
  * target, and an admins-only one stays admins-only.
  *
+ * Facts kept as history (superseded or retracted, issue #7) travel with the
+ * links that say why, so the target holds the same history as the source.
+ *
  * Not carried: the operations queue, the audit log and the maintenance queues
  * (they describe work in the source, not memory).
  */
@@ -29,7 +33,7 @@ export const ARCHIVE_TABLES = [
   "memory_documents",
   "memory_chunks",
   "memory_units",
-  "memory_units_invalidated",
+  "memory_supersessions",
   "memory_entities",
   "memory_unit_entities",
   "memory_entity_cooccurrences",
@@ -76,7 +80,45 @@ export async function exportBank(pool: SqlPool, scope: MemoryScope): Promise<Mem
       tables[t] = rows.map((r) => r.row);
     }
     return { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: new Date().toISOString(), source: scope, bank, tables };
-  });
+  }, { history: true });
+}
+
+/**
+ * An archive exported before 0.3.0 may carry the curation archive (`memory_units_invalidated`),
+ * which 0.3.0 replaced: those facts arrive as retracted facts, with why they were taken out.
+ */
+const LEGACY_ARCHIVE_COLUMNS = ["invalidation_reason", "invalidated_at", "entity_ids", "causal_links"];
+
+function without<T>(record: Record<string, T>, keys: readonly string[]): Record<string, T> {
+  return Object.fromEntries(Object.entries(record).filter(([k]) => !keys.includes(k)));
+}
+
+function withoutLegacyArchive(a: MemoryArchive): MemoryArchive {
+  const tables = a.tables as Record<string, Record<string, unknown>[] | undefined>;
+  const legacy = tables["memory_units_invalidated"];
+  if (!legacy) return a;
+  const rest = without(tables, ["memory_units_invalidated"]);
+  // The archive's own columns (why and when it was taken out) move to the supersession row.
+  const retracted = legacy.map((row) => ({ ...without(row, LEGACY_ARCHIVE_COLUMNS), status: "retracted" }));
+  const why = legacy.map((row) => ({
+    id: uuidv7(),
+    old_id: row["id"],
+    new_id: null,
+    kind: "retracts",
+    statement: row["invalidation_reason"] ?? null,
+    visibility: row["visibility"],
+    audience: row["audience"] ?? null,
+    owner_user_id: row["owner_user_id"] ?? null,
+    created_at: row["invalidated_at"] ?? a.exportedAt,
+  }));
+  return {
+    ...a,
+    tables: {
+      ...(rest as MemoryArchive["tables"]),
+      memory_units: [...((rest["memory_units"] as Record<string, unknown>[] | undefined) ?? []), ...retracted],
+      memory_supersessions: [...((rest["memory_supersessions"] as Record<string, unknown>[] | undefined) ?? []), ...why],
+    },
+  };
 }
 
 function validate(archive: unknown): MemoryArchive {
@@ -84,8 +126,10 @@ function validate(archive: unknown): MemoryArchive {
   if (!a || typeof a !== "object" || a.format !== ARCHIVE_FORMAT) throw invalidInput("not a memory archive");
   if (typeof a.version !== "number" || a.version < 1 || a.version > ARCHIVE_VERSION) throw invalidInput(`unsupported archive version ${String(a.version)}`);
   if (!a.tables || typeof a.tables !== "object") throw invalidInput("the archive has no tables");
-  for (const k of Object.keys(a.tables)) if (!(ARCHIVE_TABLES as readonly string[]).includes(k)) throw invalidInput(`unknown table "${k}" in the archive`);
-  return a as MemoryArchive;
+  const legacy = a.tables as Record<string, unknown>;
+  if (legacy["memory_units_invalidated"] !== undefined && !Array.isArray(legacy["memory_units_invalidated"])) throw invalidInput('table "memory_units_invalidated" must be a list');
+  for (const k of Object.keys(a.tables)) if (!(ARCHIVE_TABLES as readonly string[]).includes(k) && k !== "memory_units_invalidated") throw invalidInput(`unknown table "${k}" in the archive`);
+  return withoutLegacyArchive(a as MemoryArchive);
 }
 
 /** Folders before the pages and folders inside them (the parent foreign key is not deferrable). */
@@ -191,5 +235,5 @@ export async function importBank(
       response: { rows: counts },
     });
     return { rows: counts, reembedded: { units: units.length, pages: pages.length } };
-  });
+  }, { history: true });
 }

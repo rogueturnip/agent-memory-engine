@@ -53,7 +53,20 @@ async function inTransaction<T>(pool: SqlPool, setup: (c: SqlClient) => Promise<
  * lookups), so the tenant and visibility settings are always in place before
  * the first statement.
  */
-export async function withScope<T>(pool: SqlPool, scope: MemoryScope, actor: Actor, fn: (tx: Tx) => Promise<T>): Promise<T> {
+export interface ScopeOptions {
+  /**
+   * Also read superseded and retracted facts. Off, row-level security shows only what is
+   * current, to every read, background jobs included (migration 11).
+   */
+  history?: boolean;
+  /**
+   * This transaction forgets: a person, a document or a bank. Only then may a fact be deleted;
+   * the append-only trigger refuses a delete anywhere else. Forgetting reads history too.
+   */
+  forget?: "person" | "document" | "bank";
+}
+
+export async function withScope<T>(pool: SqlPool, scope: MemoryScope, actor: Actor, fn: (tx: Tx) => Promise<T>, opts: ScopeOptions = {}): Promise<T> {
   assertScope(scope);
   const system = actor === SYSTEM;
   if (!system) assertViewer(actor);
@@ -64,12 +77,16 @@ export async function withScope<T>(pool: SqlPool, scope: MemoryScope, actor: Act
         `SELECT set_config('memory.tenant_id', $1, true),
                 set_config('memory.viewer_user_id', $2, true),
                 set_config('memory.viewer_audiences', $3, true),
-                set_config('memory.viewer_mode', $4, true)`,
+                set_config('memory.viewer_mode', $4, true),
+                set_config('memory.history', $5, true),
+                set_config('memory.forget_reason', $6, true)`,
         [
           scope.tenantId,
           system ? "" : (actor.userId ?? ""),
           system ? "" : actor.audiences.join(","),
           system ? "system" : "viewer",
+          opts.history || opts.forget ? "on" : "",
+          opts.forget ?? "",
         ],
       );
     },

@@ -1,0 +1,64 @@
+import type { Tx } from "./db";
+import type { MemoryScope } from "./scope";
+
+/**
+ * How a fact stops being current (issue #7). Facts are append-only (migration 11): nothing ever
+ * rewrites one. Something said replaces or withdraws it, and that is recorded here.
+ *
+ * - `corrects`: a correction said in conversation ("actually it's Denver, not Boulder"). The new
+ *   fact supersedes the old one.
+ * - `retracts`: a retraction ("forget I said that"). The old fact is retracted, with no new fact.
+ * - `revised`: the document it came from was sent again, changed. The old version's facts are
+ *   superseded by the new version's.
+ *
+ * The old fact stays, as history, hidden from every read that does not ask for history. Each
+ * link carries the old fact's visibility: the words of a correction are as private as what they
+ * correct.
+ */
+export type SupersessionKind = "corrects" | "retracts" | "revised";
+
+export interface Supersession {
+  kind: SupersessionKind;
+  /** The facts that replace the old one (a correction's). None for a retraction or a revision. */
+  newIds?: readonly string[];
+  /** Who said so: the person, or the curator acting for them. */
+  saidBy?: string | null;
+  /** The words they said. */
+  statement?: string | null;
+  /** The conversation turn or document the change came from. */
+  documentId?: string | null;
+}
+
+/** Mark the current facts among `oldIds` superseded (or retracted), and record why. Returns the ids changed. */
+export async function supersede(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Supersession): Promise<string[]> {
+  if (oldIds.length === 0) return [];
+  // The changed rows are history the moment they change, and history is hidden: read it for
+  // these two statements only, then put the transaction back as it was.
+  const was = (await tx.query<{ v: string }>(`SELECT coalesce(current_setting('memory.history', true), '') AS v`)).rows[0]?.v ?? "";
+  await tx.query(`SELECT set_config('memory.history', 'on', true)`);
+  try {
+    return await mark(tx, scope, oldIds, s);
+  } finally {
+    await tx.query(`SELECT set_config('memory.history', $1, true)`, [was]);
+  }
+}
+
+async function mark(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Supersession): Promise<string[]> {
+  const { rows } = await tx.query<{ id: string }>(
+    `UPDATE memory.memory_units SET status = $4, updated_at = now()
+      WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[]) AND fact_type <> 'observation' AND status = 'active'
+      RETURNING id`,
+    [scope.tenantId, scope.bankId, [...oldIds], s.kind === "retracts" ? "retracted" : "superseded"],
+  );
+  const changed = rows.map((r) => r.id);
+  if (changed.length === 0) return [];
+  await tx.query(
+    `INSERT INTO memory.memory_supersessions (tenant_id, bank_id, id, old_id, new_id, kind, said_by, statement, document_id, visibility, audience, owner_user_id)
+     SELECT u.tenant_id, u.bank_id, gen_random_uuid(), u.id, n.id, $5, $6, $7, $8, u.visibility, u.audience, u.owner_user_id
+       FROM memory.memory_units u
+      CROSS JOIN unnest(CASE WHEN cardinality($4::uuid[]) = 0 THEN ARRAY[NULL::uuid] ELSE $4::uuid[] END) AS n(id)
+      WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
+    [scope.tenantId, scope.bankId, changed, [...(s.newIds ?? [])], s.kind, s.saidBy ?? null, s.statement ?? null, s.documentId ?? null],
+  );
+  return changed;
+}

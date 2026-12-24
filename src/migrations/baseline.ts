@@ -34,7 +34,7 @@ export interface BaselineOptions {
 const IDENT = /^[a-z_][a-z0-9_]*$/;
 
 /** The columns every content-bearing row carries, and the rule that keeps them consistent. */
-const VISIBILITY_COLUMNS = `
+export const VISIBILITY_COLUMNS = `
   visibility text NOT NULL DEFAULT 'tenant',
   audience text,
   owner_user_id text,
@@ -71,7 +71,11 @@ export const TENANT_TABLES = [
   "memory_audit",
 ] as const;
 
-export const ALL_TABLES = [...TENANT_TABLES, ...VISIBLE_TABLES] as const;
+/** Tables later migrations add (each with per-row visibility). */
+export const ADDED_VISIBLE_TABLES = ["memory_supersessions"] as const;
+
+/** Every table in a fully migrated database. `memory_units_invalidated` is kept empty and closed (migration 11). */
+export const ALL_TABLES = [...TENANT_TABLES, ...VISIBLE_TABLES, ...ADDED_VISIBLE_TABLES] as const;
 
 export function renderBaseline(opts: BaselineOptions): string {
   const dims = opts.dimensions;

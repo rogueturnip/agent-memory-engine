@@ -214,7 +214,7 @@ describe("who said it — the person's words and the assistant's are never merge
   /** Retain facts, then mark them the assistant's own words (what extraction files as `experience`). */
   async function assistantSaid(scope: MemoryScope, texts: string[]) {
     const ids = await remember(scope, texts);
-    await db.superuser(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
+    await db.fixture(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
     return ids;
   }
 

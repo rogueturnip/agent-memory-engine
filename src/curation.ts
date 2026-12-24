@@ -2,30 +2,22 @@ import type { SqlPool, Tx } from "./db";
 import { withScope } from "./db";
 import { invalidInput, notFound } from "./errors";
 import { uuidv7 } from "./ids";
+import { supersede } from "./supersession";
 import { retireObservationsCiting } from "./consolidation/cascade";
-import { vectorLiteral } from "./recall/arms";
 import { SYSTEM, canSee, visibilityFromRow, type Actor, type MemoryScope, type Visibility } from "./scope";
 
 /**
- * Curation: a person fixes what the memory holds — edit a
- * fact, invalidate it into the archive, revert it back — without SQL.
+ * Curation: a person sees what the memory holds and corrects it, without SQL, and only by saying
+ * so (issue #7). A fact is never edited: a correction is stored as something said, and it
+ * supersedes the old fact; a retraction retracts it. The old fact stays as history.
  *
- * Every change is a row in `memory_audit` (who, what, before and after), and
- * every change to a fact runs the consolidation cascade: observations built on
- * the old version are retired and rebuilt, so a correction actually corrects.
+ * Every change is a row in `memory_audit` (who, what, and the words they said), and every change
+ * runs the consolidation cascade: observations built on the old fact are retired and rebuilt, so
+ * a correction actually corrects.
  *
  * The caller must be able to SEE a row to touch it: an invisible fact reads
  * as not found, never as forbidden (that would confirm it exists).
  */
-
-/** Columns `memory_units` and its archive share — the archive is the same row minus its vectors. */
-export const ARCHIVE_COLUMNS = [
-  "tenant_id", "bank_id", "id", "document_id", "chunk_id", "text", "context", "event_date", "occurred_start", "occurred_end", "mentioned_at",
-  "fact_type", "tags", "metadata", "observation_scopes", "consolidated_at", "consolidation_failed_at", "proof_count", "source_memory_ids",
-  "text_signals", "attachment_ids", "edited_at", "produced_by", "expires_at", "visibility", "audience", "owner_user_id", "created_at", "updated_at",
-  "tally",
-] as const;
-const COPY = ARCHIVE_COLUMNS.join(", ");
 
 export interface CuratedFact {
   id: string;
@@ -40,11 +32,6 @@ export interface CuratedFact {
   editedAt: Date | null;
   createdAt: Date;
   sourceFactIds: string[];
-}
-
-export interface ArchivedFact extends CuratedFact {
-  invalidatedAt: Date;
-  reason: string | null;
 }
 
 interface FactRow {
@@ -62,8 +49,6 @@ interface FactRow {
   edited_at: Date | string | null;
   created_at: Date | string;
   source_memory_ids: string[] | null;
-  invalidated_at?: Date | string;
-  invalidation_reason?: string | null;
 }
 
 const at = (v: Date | string | null | undefined) => (v === null || v === undefined ? null : new Date(v));
@@ -158,143 +143,58 @@ function decodeCursor(c: string): [string, string] {
   return [d, id];
 }
 
-export interface EditInput {
-  text?: string;
-  occurredStart?: Date | null;
-  occurredEnd?: Date | null;
+const STATEMENT_MAX = 2000;
+
+function statementOf(statement: unknown): string {
+  if (typeof statement !== "string" || !statement.trim() || statement.length > STATEMENT_MAX) throw invalidInput(`statement must be 1-${STATEMENT_MAX} characters: what was said`);
+  return statement.trim();
+}
+
+/** A current fact the curator can see, or not found. Observations are derived: their facts are what to correct. */
+async function correctable(pool: SqlPool, scope: MemoryScope, curator: Curator, id: string): Promise<CuratedFact> {
+  const fact = await visibleFact(pool, scope, curator.actor, id);
+  if (fact.type === "observation") throw invalidInput("an observation is built from facts: correct or retract the facts it comes from, and it is rebuilt");
+  return fact;
 }
 
 /**
- * Correct a fact (or an observation's wording). A fact edit retires the
- * observations built on the old version and re-queues the fact, so the
- * correction flows into everything derived from it.
+ * Correct a fact by saying what is true instead. `remember` stores the statement exactly as a
+ * conversation turn would be stored (`retain`, at the old fact's visibility) and returns the
+ * facts it produced; those supersede the old one. A statement that produces no fact supersedes
+ * nothing: there would be nothing in its place.
  */
-export async function editFact(
+export async function correctFact(
   pool: SqlPool,
   scope: MemoryScope,
   curator: Curator,
-  embed: (texts: string[]) => Promise<number[][]>,
   id: string,
-  input: EditInput,
-): Promise<{ fact: CuratedFact; retiredObservations: number }> {
-  const actor = curator.actor;
-  const before = await visibleFact(pool, scope, actor, id);
-  if (input.text !== undefined && (typeof input.text !== "string" || !input.text.trim() || input.text.length > 20_000)) throw invalidInput("text must be 1-20000 characters");
-  const text = input.text?.trim() ?? before.text;
-  const [vec] = await embed([text]);
+  statement: string,
+  remember: (visibility: Visibility, statement: string) => Promise<{ factIds: string[]; documentId: string }>,
+): Promise<{ superseded: string; factIds: string[]; retiredObservations: number }> {
+  const words = statementOf(statement);
+  const before = await correctable(pool, scope, curator, id);
+  const said = await remember(before.visibility, words);
+  if (said.factIds.length === 0) throw invalidInput("the statement says nothing to remember in the fact's place: say what is true instead");
   return withScope(pool, scope, SYSTEM, async (tx) => {
-    let retired = 0;
-    if (before.type === "observation") {
-      await tx.query(
-        `INSERT INTO memory.memory_observation_history (tenant_id, bank_id, observation_id, content, visibility, audience, owner_user_id)
-         SELECT tenant_id, bank_id, id, jsonb_build_object('previous_text', text, 'edited_by', $4::text), visibility, audience, owner_user_id
-           FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
-        [scope.tenantId, scope.bankId, id, actorId(curator)],
-      );
-    } else {
-      retired = (await retireObservationsCiting(tx, scope, [id])).observations.length;
-    }
-    const { rows } = await tx.query<FactRow>(
-      `UPDATE memory.memory_units SET text = $4, embedding = $5::vector, edited_at = now(), updated_at = now(),
-              occurred_start = CASE WHEN $6 THEN $7::timestamptz ELSE occurred_start END,
-              occurred_end = CASE WHEN $8 THEN $9::timestamptz ELSE occurred_end END,
-              consolidated_at = CASE WHEN fact_type = 'observation' THEN consolidated_at ELSE NULL END, consolidation_failed_at = NULL
-        WHERE tenant_id = $1 AND bank_id = $2 AND id = $3 RETURNING ${FACT_COLS}`,
-      [scope.tenantId, scope.bankId, id, text, vectorLiteral(vec!), input.occurredStart !== undefined, input.occurredStart ?? null, input.occurredEnd !== undefined, input.occurredEnd ?? null],
-    );
-    if (!rows[0]) throw notFound("memory not found");
-    const fact = toFact(rows[0]);
-    await writeAuditRow(tx, scope, { action: "memory.edit", actorUserId: actorId(curator), visibility: before.visibility, request: { id, ...input }, response: { before: before.text, after: fact.text, retiredObservations: retired } });
-    return { fact, retiredObservations: retired };
-  });
-}
-
-/**
- * Take a fact out of memory into the archive (an observation is retired
- * outright — it is derived, and the next consolidation rebuilds what still
- * holds). Its entity links and causal edges are snapshotted so revert can
- * restore them.
- */
-export async function invalidateFact(pool: SqlPool, scope: MemoryScope, curator: Curator, id: string, reason?: string | null): Promise<{ archived: boolean; retiredObservations: number }> {
-  const before = await visibleFact(pool, scope, curator.actor, id);
-  if (reason !== undefined && reason !== null && (typeof reason !== "string" || reason.length > 2000)) throw invalidInput("reason must be at most 2000 characters");
-  return withScope(pool, scope, SYSTEM, async (tx) => {
-    if (before.type === "observation") {
-      await tx.query(`DELETE FROM memory.memory_observation_history WHERE tenant_id = $1 AND bank_id = $2 AND observation_id = $3`, [scope.tenantId, scope.bankId, id]);
-      await tx.query(`DELETE FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, id]);
-      await writeAuditRow(tx, scope, { action: "memory.retire_observation", actorUserId: actorId(curator), visibility: before.visibility, request: { id, reason: reason ?? null }, response: { text: before.text } });
-      return { archived: false, retiredObservations: 1 };
-    }
     const retired = (await retireObservationsCiting(tx, scope, [id])).observations.length;
-    await tx.query(
-      `INSERT INTO memory.memory_units_invalidated (${COPY}, invalidation_reason, invalidated_at, entity_ids, causal_links)
-       SELECT ${COPY}, $4, now(),
-              (SELECT array_agg(entity_id) FROM memory.memory_unit_entities ue WHERE ue.tenant_id = u.tenant_id AND ue.bank_id = u.bank_id AND ue.unit_id = u.id),
-              coalesce((SELECT jsonb_agg(jsonb_build_object('from_unit_id', l.from_unit_id, 'to_unit_id', l.to_unit_id, 'link_type', l.link_type, 'weight', l.weight))
-                          FROM memory.memory_links l
-                         WHERE l.tenant_id = u.tenant_id AND l.bank_id = u.bank_id AND l.link_type IN ('causes', 'caused_by', 'enables', 'prevents')
-                           AND (l.from_unit_id = u.id OR l.to_unit_id = u.id)), '[]'::jsonb)
-         FROM memory.memory_units u WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = $3`,
-      [scope.tenantId, scope.bankId, id, reason ?? null],
-    );
-    await tx.query(`DELETE FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, id]);
-    await writeAuditRow(tx, scope, { action: "memory.invalidate", actorUserId: actorId(curator), visibility: before.visibility, request: { id, reason: reason ?? null }, response: { text: before.text, retiredObservations: retired } });
-    return { archived: true, retiredObservations: retired };
+    const changed = await supersede(tx, scope, [id], { kind: "corrects", newIds: said.factIds, saidBy: actorId(curator), statement: words, documentId: said.documentId });
+    // Superseded meanwhile by something else: the statement is still remembered, as a fact of its own.
+    if (changed.length === 0) throw notFound("memory not found");
+    await writeAuditRow(tx, scope, { action: "memory.correct", actorUserId: actorId(curator), visibility: before.visibility, request: { id, statement: words }, response: { before: before.text, factIds: said.factIds, retiredObservations: retired } });
+    return { superseded: id, factIds: said.factIds, retiredObservations: retired };
   });
 }
 
-/** Bring an archived fact back: vectors recomputed, entity links and causal edges restored where both ends still exist. */
-export async function revertFact(pool: SqlPool, scope: MemoryScope, curator: Curator, embed: (texts: string[]) => Promise<number[][]>, id: string): Promise<CuratedFact> {
-  if (!isUuid(id)) throw notFound("archived memory not found");
-  const archived = await withScope(pool, scope, curator.actor, async (tx) =>
-    (await tx.query<FactRow & { entity_ids: string[] | null; causal_links: { from_unit_id: string; to_unit_id: string; link_type: string; weight: number }[] }>(
-      `SELECT ${FACT_COLS}, entity_ids, causal_links FROM memory.memory_units_invalidated WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
-      [scope.tenantId, scope.bankId, id],
-    )).rows[0],
-  );
-  if (!archived) throw notFound("archived memory not found");
-  const [vec] = await embed([archived.text]);
+/** Retract a fact ("forget I said that"): it stops being current and stays as history. Forgetting it outright is `people.forget` or `documents.forget`. */
+export async function retractFact(pool: SqlPool, scope: MemoryScope, curator: Curator, id: string, statement: string): Promise<{ retracted: string; retiredObservations: number }> {
+  const words = statementOf(statement);
+  const before = await correctable(pool, scope, curator, id);
   return withScope(pool, scope, SYSTEM, async (tx) => {
-    // Re-enters unconsolidated, so consolidation rebuilds what it supports.
-    await tx.query(
-      `INSERT INTO memory.memory_units (${COPY}, embedding)
-       SELECT ${ARCHIVE_COLUMNS.map((c) => (c === "consolidated_at" ? "NULL" : c === "updated_at" ? "now()" : c)).join(", ")}, $4::vector
-         FROM memory.memory_units_invalidated WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
-      [scope.tenantId, scope.bankId, id, vectorLiteral(vec!)],
-    );
-    if (archived.entity_ids?.length) {
-      await tx.query(
-        `INSERT INTO memory.memory_unit_entities (tenant_id, bank_id, unit_id, entity_id)
-         SELECT $1, $2, $3, e.id FROM memory.memory_entities e WHERE e.tenant_id = $1 AND e.bank_id = $2 AND e.id = ANY ($4::uuid[]) ON CONFLICT DO NOTHING`,
-        [scope.tenantId, scope.bankId, id, archived.entity_ids],
-      );
-    }
-    for (const l of archived.causal_links ?? []) {
-      await tx.query(
-        `INSERT INTO memory.memory_links (tenant_id, bank_id, from_unit_id, to_unit_id, link_type, weight)
-         SELECT $1, $2, $3, $4, $5, $6
-          WHERE EXISTS (SELECT 1 FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $3)
-            AND EXISTS (SELECT 1 FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $4)
-         ON CONFLICT DO NOTHING`,
-        [scope.tenantId, scope.bankId, l.from_unit_id, l.to_unit_id, l.link_type, l.weight],
-      );
-    }
-    await tx.query(`DELETE FROM memory.memory_units_invalidated WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, id]);
-    await writeAuditRow(tx, scope, { action: "memory.revert", actorUserId: actorId(curator), visibility: visibilityFromRow(archived), request: { id }, response: { text: archived.text } });
-    const { rows } = await tx.query<FactRow>(`SELECT ${FACT_COLS} FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, id]);
-    return toFact(rows[0]!);
-  });
-}
-
-/** The archive, as the actor may see it, newest first. */
-export async function listArchived(pool: SqlPool, scope: MemoryScope, actor: Actor, opts: { limit?: number } = {}): Promise<ArchivedFact[]> {
-  const limit = Math.min(Math.max(Math.round(opts.limit ?? 50), 1), 200);
-  return withScope(pool, scope, actor, async (tx) => {
-    const { rows } = await tx.query<FactRow>(
-      `SELECT ${FACT_COLS}, invalidated_at, invalidation_reason FROM memory.memory_units_invalidated WHERE tenant_id = $1 AND bank_id = $2 ORDER BY invalidated_at DESC, id DESC LIMIT $3`,
-      [scope.tenantId, scope.bankId, limit],
-    );
-    return rows.map((r) => ({ ...toFact(r), invalidatedAt: new Date(r.invalidated_at!), reason: r.invalidation_reason ?? null }));
+    const retired = (await retireObservationsCiting(tx, scope, [id])).observations.length;
+    const changed = await supersede(tx, scope, [id], { kind: "retracts", saidBy: actorId(curator), statement: words });
+    if (changed.length === 0) throw notFound("memory not found");
+    await writeAuditRow(tx, scope, { action: "memory.retract", actorUserId: actorId(curator), visibility: before.visibility, request: { id, statement: words }, response: { text: before.text, retiredObservations: retired } });
+    return { retracted: id, retiredObservations: retired };
   });
 }
 

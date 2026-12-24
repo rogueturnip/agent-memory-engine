@@ -118,7 +118,7 @@ describe("full refresh", () => {
     await engine.mentalModels.refresh(scope, board, "gym");
     await drain();
     expect((await engine.mentalModels.get(scope, board, "gym"))!.isStale).toBe(false);
-    await db.superuser(`DELETE FROM memory.memory_units WHERE id = $1`, [cited]);
+    await db.fixture(`DELETE FROM memory.memory_units WHERE id = $1`, [cited]);
     expect((await engine.mentalModels.get(scope, board, "gym"))!.isStale).toBe(true);
   });
 
@@ -278,7 +278,7 @@ describe("retraction (§4.6)", () => {
     await engine.mentalModels.create(scope, board, { id: "club", name: "Clubhouse", sourceQuery: "What are the clubhouse hours?", trigger: { mode: "delta" } });
     await drain(); // first refresh falls back to full (no baseline) and cites both facts
     expect((await row(scope, "club")).content).toContain("closed on Mondays");
-    await db.superuser(`DELETE FROM memory.memory_units WHERE id = $1`, [closed]);
+    await db.fixture(`DELETE FROM memory.memory_units WHERE id = $1`, [closed]);
     // Nothing pending consolidation (otherwise the pass rightly defers — a re-ingest may be mid-way).
     await db.superuser(`UPDATE memory.memory_units SET consolidated_at = now() WHERE tenant_id = $1`, [scope.tenantId]);
     editorReply = (call) => {
@@ -308,7 +308,7 @@ describe("retraction waits for consolidation", () => {
       const [gone] = await remember(scope, ["The sauna is open late on Fridays.", "The sauna opens at noon."]);
       await engine.mentalModels.create(scope, board, { id: "sauna", name: "Sauna", sourceQuery: "When is the sauna open?", trigger: { mode: "delta" } });
       await drain();
-      await db.superuser(`DELETE FROM memory.memory_units WHERE id = $1`, [gone]);
+      await db.fixture(`DELETE FROM memory.memory_units WHERE id = $1`, [gone]);
       editor.calls.length = 0;
       await engine.mentalModels.refresh(scope, board, "sauna");
       await drain();

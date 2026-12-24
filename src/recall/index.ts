@@ -37,6 +37,7 @@ import {
   type ArmLists,
   type Candidate,
   type ChunkRow,
+  type FactStatus,
   type Scored,
   type UnitPayload,
 } from "./fusion";
@@ -128,6 +129,7 @@ interface PayloadRow {
   metadata: Record<string, unknown> | null;
   proof_count: number | null;
   source_memory_ids: string[] | null;
+  status: FactStatus;
 }
 
 async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]): Promise<Map<string, UnitPayload>> {
@@ -135,7 +137,7 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
   if (ids.length === 0) return out;
   const { rows } = await tx.query<PayloadRow>(
     `SELECT u.id::text AS id, u.fact_type, u.text, u.context, u.occurred_start, u.occurred_end, u.mentioned_at,
-            u.document_id, u.chunk_id, u.tags, u.metadata, u.proof_count,
+            u.document_id, u.chunk_id, u.tags, u.metadata, u.proof_count, u.status,
             ARRAY(SELECT x::text FROM unnest(u.source_memory_ids) AS x) AS source_memory_ids
        FROM memory.memory_units u
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
@@ -156,6 +158,7 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
       metadata: r.metadata ?? {},
       proofCount: r.proof_count === null ? null : Number(r.proof_count),
       sourceMemoryIds: r.source_memory_ids ?? [],
+      status: r.status,
     });
   }
   return out;
@@ -192,6 +195,7 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     metadata: p.metadata,
     origins: [],
     ...(p.factType === "observation" ? { proofCount: p.proofCount ?? 1 } : {}),
+    ...(p.status && p.status !== "active" ? { status: p.status } : {}),
     scores,
   };
 }
@@ -288,6 +292,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   const tokens = settings.enableTextSearch ? tokenizeQuery(query) : [];
 
   // Semantic + BM25 (one round trip) and temporal, on one transaction.
+  const history = { history: request.include?.history === true };
   const first = await withScope(deps.pool, scope, viewer, async (tx) => {
     let bm25: { tsquery: string; floor: number; limit: number; textSearchConfig: string } | null = null;
     if (tokens.length > 0) {
@@ -317,7 +322,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       ? await runTemporalArm(tx, scope, { types, embedding: vec, window, filters, budget: B })
       : [];
     return { ...sb, temporal };
-  });
+  }, history);
 
   // §7 graph, per fact type, after the first connection is released.
   let graph: ScoredRow[] = [];
@@ -332,7 +337,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
                 .map((r) => r.id)
             : await nearestSeeds(tx, scope, { factType: ft, embedding: vec, filters });
           return runGraphArm(tx, scope, { factType: ft, seeds, limit: B, filters, timeoutMs: settings.graphTimeoutMs });
-        }),
+        }, history),
       ),
     );
     graph = perType.flat().map((g) => ({ id: g.id, factType: g.factType, score: g.activation }));
@@ -356,12 +361,17 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   const fused: Candidate[] = mode === "interleave" ? interleave(lists) : trimPool(rrfFuse(lists), settings.rerankerMaxCandidates);
 
   // Payloads only now, after the trim.
-  const payloads = await withScope(deps.pool, scope, viewer, (tx) =>
-    loadPayloads(
-      tx,
-      scope,
-      fused.map((c) => c.id),
-    ),
+  const payloads = await withScope(
+    deps.pool,
+    scope,
+    viewer,
+    (tx) =>
+      loadPayloads(
+        tx,
+        scope,
+        fused.map((c) => c.id),
+      ),
+    history,
   );
   const resolved = fused.filter((c) => payloads.has(c.id));
 
@@ -586,7 +596,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       out.sourceFactsTruncated = sourceFactsTruncated;
     }
     return out;
-  });
+  }, history);
 
   // §2: an empty result re-checks the bank, so a concurrently deleted bank is a 404.
   if (result.results.length === 0 && !(await bankExists(deps.pool, scope, viewer))) {

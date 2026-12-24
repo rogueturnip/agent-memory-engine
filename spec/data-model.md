@@ -238,28 +238,50 @@ observations, `context` and `text_signals` are normally null, so the vector is e
 - Upstream also has standalone `(bank_id)`, `(fact_type)`, `(bank_id, fact_type)` btrees; they are
   subsumed by the composite indexes above and are not created.
 
-### 3.2 `memory_units_invalidated`  (PORT — the curation archive)
+### 3.2 Facts are append-only: `status` and `memory_supersessions`  (NEW in 0.3.0, migration 11)
 
-Invalidating a fact **moves** its row here, so live tables never need an "is valid" predicate.
-Revert moves it back.
+A fact is never rewritten. It changes only by being superseded or retracted, and the old row
+stays as history. (This replaces the curation archive, `memory_units_invalidated`, which moved a
+fact out of the live table; migration 11 turns its rows into retracted facts and leaves the table
+empty and closed to `memory_rls`.)
 
-- Same columns as `memory_units` **minus** `embedding` and `search_vector` (cold storage; revert
-  recomputes both). The two tables must otherwise stay column-for-column identical, because the
-  move is a column-list copy; a schema test should assert this.
-- Extra columns:
+`memory_units.status` — `text NOT NULL DEFAULT 'active'`, CHECK `IN ('active','superseded','retracted')`.
+Index `(tenant_id, bank_id, status)` where `status <> 'active'`.
 
-| Column | Type | Null | Default | Notes |
-|---|---|---|---|---|
-| `invalidation_reason` | text | yes | | Optional free text |
-| `invalidated_at` | timestamptz | yes | now() | |
-| `entity_ids` | uuid[] | yes | | Snapshot of the unit's entity links, so revert can restore them (the junction rows cascade away on the move) |
-| `causal_links` | jsonb | no | `[]` | Snapshot of causal edges touching the fact: a list of `{from_unit_id, to_unit_id, link_type, weight}`. Causal edges cannot be recomputed, so revert re-creates them from here |
+**Reads see only what is current.** The `memory_units` policy adds `AND (status = 'active' OR
+memory.include_history())` to USING; `memory.include_history()` reads GUC `memory.history = 'on'`,
+which `withScope(..., { history: true })` sets (recall's `include.history`, a person's export, bank
+transfer). WITH CHECK is unchanged.
 
-- **PK** `(tenant_id, bank_id, id)`.
-- FK `(tenant_id, bank_id, document_id)` → `memory_documents`, cascade (deleting the document
-  also clears its archived facts).
-- Index `(tenant_id, bank_id, invalidated_at)`.
-- No other indexes, no FK to chunks (by design).
+**The trigger** `memory_units_append_only` (BEFORE UPDATE OR DELETE, `memory.facts_append_only()`),
+on every row that is not an observation:
+
+- refuses a change to the fixed columns: id, tenant, bank, text, context, event_date, occurred_*,
+  mentioned_at, fact_type, document_id, tags, metadata, produced_by, tally, attachment_ids,
+  expires_at, visibility, audience, owner, created_at;
+- lets `chunk_id` change only to NULL (the chunks of a revised document go);
+- lets `status` move only forward, `active` → `superseded` | `retracted`;
+- refuses a DELETE unless GUC `memory.forget_reason` is set (`withScope(..., { forget })`, used by
+  `people.forget`, `documents.forget` and `banks.delete`).
+
+Errors raise `integrity_constraint_violation`. The trigger holds for a superuser too: only
+`session_replication_role = replica` (a data restore) skips it. There are no column-level grants:
+observations share the table and stay rewritable, so the trigger is the enforcement.
+
+`memory_supersessions` — why a fact stopped being current. Visibility columns as `memory_units`
+(copied from the old fact), forced RLS, policy `tenant_visibility`; `memory_rls` may SELECT,
+INSERT, DELETE.
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| `id` | uuid | no | PK with tenant, bank |
+| `old_id` | uuid | no | The fact superseded; FK to `memory_units`, cascade |
+| `new_id` | uuid | yes | The fact now current in its place; null for a retraction. FK, set null |
+| `kind` | text | no | `corrects` (someone said what is true instead), `retracts` (withdrawn), `revised` (its document was retained again) |
+| `said_by` | text | yes | Who said so |
+| `statement` | text | yes | Their words |
+| `document_id` | text | yes | The correction's own document, or the revised document |
+| `created_at` | timestamptz(3) | no | |
 
 ### 3.3 `memory_entities`  (PORT)
 

@@ -9,6 +9,8 @@ import { createTestDatabase, type TestDatabase } from "../testing";
 let db: TestDatabase;
 const scope: MemoryScope = { tenantId: "household:h1", bankId: "main" };
 const run = <T,>(fn: Parameters<typeof withScope<T>>[3]) => withScope(db.pool, scope, SYSTEM, fn);
+/** Deleting a bank forgets what it holds: the only kind of transaction that may delete a fact. */
+const forget = <T,>(fn: Parameters<typeof withScope<T>>[3]) => withScope(db.pool, scope, SYSTEM, fn, { forget: "bank" });
 
 beforeAll(async () => {
   db = await createTestDatabase();
@@ -58,7 +60,7 @@ describe("banks", () => {
         uuidv7(),
       ]),
     );
-    expect(await run((tx) => deleteBank(tx, scope))).toBe(true);
+    expect(await forget((tx) => deleteBank(tx, scope))).toBe(true);
     const left = await db.superuser<{ n: number }>(`SELECT count(*)::int AS n FROM memory.memory_units WHERE tenant_id = $1`, [scope.tenantId]);
     expect(left[0]!.n).toBe(0);
   });
@@ -71,14 +73,13 @@ describe("banks", () => {
       withScope(db.pool, s, SYSTEM, async (tx) => {
         const id = uuidv7();
         await tx.query(`INSERT INTO memory.memory_observation_history (tenant_id, bank_id, observation_id, content) VALUES ($1, $2, $3, '{"previous_text":"secret"}')`, [s.tenantId, s.bankId, id]);
-        await tx.query(`INSERT INTO memory.memory_units_invalidated (tenant_id, bank_id, id, text, fact_type) VALUES ($1, $2, $3, 'old fact', 'world')`, [s.tenantId, s.bankId, id]);
         await tx.query(`INSERT INTO memory.memory_graph_maintenance (tenant_id, bank_id, unit_id) VALUES ($1, $2, $3)`, [s.tenantId, s.bankId, id]);
         await tx.query(`INSERT INTO memory.memory_entity_maintenance (tenant_id, bank_id, entity_id) VALUES ($1, $2, $3)`, [s.tenantId, s.bankId, id]);
       });
     await seed(scope);
     await seed(other);
-    expect(await run((tx) => deleteBank(tx, scope))).toBe(true);
-    for (const table of ["memory_observation_history", "memory_units_invalidated", "memory_graph_maintenance", "memory_entity_maintenance"]) {
+    expect(await forget((tx) => deleteBank(tx, scope))).toBe(true);
+    for (const table of ["memory_observation_history", "memory_graph_maintenance", "memory_entity_maintenance"]) {
       const rows = await db.superuser<{ bank_id: string }>(`SELECT bank_id FROM memory.${table} WHERE tenant_id = $1`, [scope.tenantId]);
       // The deleted bank's rows are gone; the sibling bank's are untouched.
       expect(rows.map((r) => r.bank_id), table).toEqual(["other"]);
