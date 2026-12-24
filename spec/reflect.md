@@ -40,6 +40,8 @@ not given.
 | `search_observations` | Observations are enabled for the request | `query`, `max_tokens` (default 5000) | `observations[]` (nulls and empty fields pruned; scores, chunk id and document id dropped; entity names and metadata kept), optional `source_facts` (off by default), `is_stale` (pending consolidation > 0), and `freshness`: `up_to_date` (0 pending), `slightly_stale` (<10), `stale` (≥10) |
 | `recall` | Recall is enabled | `query`, `max_tokens` (default 2048), `max_chunk_tokens` (default 1000, min 1000) | `memories[]` (`world` and `experience` only, pruned as above, entity names included) and a `chunks` map of source text |
 | `expand` | The bank stores document text | `memory_ids[]` (a bare string is accepted as one id), `depth`: `chunk` or `document` | Per id: the memory, its chunk and, at `document` depth, the document text and metadata, or a per-id error. A memory outside the tag scope reads as not found. A visible memory whose *document* is outside the scope says the source is withheld, and no text is fetched |
+| `count` | The host gave reflect the ledger (`engine.reflect` does) and the viewer can see at least one fact with a tally | `question` | The ledger's working for the question (`engine.tally`: rows merged and counted in code, the total per unit), or a line saying nothing recorded counts. The answer step reads it above the memories |
+| `between` | Always | `from`, optional `to`: a found memory's id (its occurred date, else when it was said) or a date `YYYY-MM-DD` that a found memory gives (an exact occurred day, or the day it was said); no `to` is the asking date | The gap counted in code: days, whole weeks and calendar months with what is left over, and the count including both days ("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days"). A month- or year-only date is flagged approximate. An id no search returned, a non-date, or a date no found memory gives is an error back to the model; the edge of a month- or year-only range is refused by name ("2023-03-01 is only the edge of \"March 2023\""), since it says when, not how long: a model counted "in March" as a 31-day stay beside "a 4-day trip". The answer step reads it above the memories. Small models get calendar arithmetic wrong; the model picks, code counts, as with `count` |
 | `answer_ready` | The closing step writes the answer (§6) | `answer_found: boolean` | A stop signal only |
 | `done` | Always | `answer` (markdown) **or** `document` (`{sections:[{heading, level, blocks[]}]}`), `answer_found`, `memory_ids[]`, `observation_ids[]`, `mental_model_ids[]`, plus `directive_compliance` when directives apply | The final answer |
 
@@ -67,6 +69,7 @@ not given.
 | Default budget | `low` for an ad-hoc reflect; `mid` for a mental-model refresh |
 | Context budget | `reflect_max_context_tokens` = 100,000 (estimated over message contents and tool-call arguments) |
 | Wall clock | `reflect_wall_timeout` = 300 s. Overrunning raises a timeout error |
+| Time kept for the answer | Measured from the model's own speed: after each step, another starts only if it (as slow as the slowest step so far) and an answer of two such steps both fit in what is left; never less than 20% of the wall clock, and a search still running when only that 20% is left is cut short. The answer is then written from what was found |
 | Temperature | `llm_temperature_reflect` = 0.9 for reasoning and writing; 0.0 for the mechanical passes (map extraction, structured output), unless the bank sets no temperature at all (reasoning models), in which case none is sent |
 | Synthesis output cap | `reflect_max_completion_tokens`, unset by default |
 
@@ -100,7 +103,32 @@ stops with an unusable prose answer.
 ## 6. Closing paths
 
 When the model signals it is ready (`answer_ready`, or `done` in agent mode), the answer is
-written by a **closing call**, not taken from the free turn:
+written by a **closing call**, not taken from the free turn.
+
+**What the answer is written from.** Not the log of tool calls: every fact and observation any
+search returned is gathered once, and the closing and synthesis calls read them as a one-pass
+answer reads its memories (`memorySections`): oldest first, dated with how long before today,
+headed by who said them (the person's own words, summaries of both, the assistant's own
+suggestions), each with its alias in brackets to cite. Before them, any other tool's result (the
+ledger's working); after them, the knowledge pages read and the source text asked for with
+`expand`. Recall's own passages are left out: they repeat the facts at several times the length.
+In the log a thing two searches found appears twice, and a thing told in parts is scattered
+across calls; a small model then misses or double-counts. Each step that writes the answer
+reads the `memory-answering` and `temporal-questions` skills, the same rules as a one-pass answer.
+
+**Before answering that it is not recorded.** When the answer call says the answer was not found
+(`answer_found: false`) but the searches found something, reflect reads the words the closest
+memories came from (the first `VERIFY_MEMORIES`, 8, in the order found; an observation through
+up to three facts it was built from): the turn each was taken from and one either side, by
+speaker, read as the viewer. It adds them after the evidence and asks for the answer once more,
+and that answer stands, found or not. A small extracting model keeps a statement's gist and drops
+its detail (how long to leave a mixture on, which chords, a person's title); the detail is in the
+turn beside the memory. It costs one more call, only when the answer would otherwise be "not
+recorded", and never runs when nothing was found. It is extra work, so it runs only when one more
+answer call, as long as the first took, still fits before the time kept for the answer (the last
+`MIN_RESERVE`, 20%, of the limit). If it has not finished by then it is cancelled and the first
+answer stands: a second look never costs the run the answer it already had.
+
 1. **Closing `done`:** append a user turn asking for the final answer now, restating the
    question, the length target and the answer instructions, with tool choice named `done`, on
    the same conversation prefix. A document that fails schema validation is fed back once with
@@ -110,7 +138,8 @@ written by a **closing call**, not taken from the free turn:
    compaction; when the context budget is exceeded; when the provider reports a context
    overflow; or on the last iteration after compaction. The last iteration without compaction
    takes path 1.
-3. **Map-reduce:** forced synthesis first packs the full, unaliased-but-presented tool history
+3. **Map-reduce:** when the gathered evidence fits `max(1024, 0.8 × max_context_tokens)` tokens it
+   is one synthesis call. Past that, forced synthesis packs the full, unaliased-but-presented tool history
    into chunks of `max(1024, 0.8 × max_context_tokens)` tokens. Packing is greedy and keeps
    order. An oversized result is split on its `observations`, `memories` or `results` list. A
    sibling larger than half the chunk budget (for example recall's `chunks`) is packed

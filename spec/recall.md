@@ -97,6 +97,7 @@ day. The phrase set covers EN, ES, IT, FR, DE and RU wording. Chinese is DROPPED
 
 | Class | Window |
 |---|---|
+| "(the) last / past [N] days, weeks, months or years" (English) — tried first | [ref − N units, ref]; no count means one unit, and "few", "several" and "a couple of" are 3, 3 and 2. Months and years are calendar months, the day clamped to the month's end. Bare "last week" / "last month" / "last year" are not spans: they fall to their classes below, the calendar week, month or year before. |
 | "yesterday" | ref − 1 day |
 | "day before yesterday" (RU form only in reference) | ref − 2 days |
 | "today" | ref |
@@ -419,6 +420,19 @@ This runs only when it is enabled **and** `observation` plus at least one of `wo
 
 It runs before the 2B cut, so the slots it frees are refilled from further down the ranking.
 
+### 11.1 Neither speaker crowds out the other
+
+After §11 and before the cut, the ranking is reordered so that every prefix of it holds at least
+`recall_speaker_min_share` (default 0.25, at most 0.5) of each speaker's facts: the person's
+(`world`) and the assistant's (`experience`), while that speaker has results left. Otherwise the
+ranking's order stands. Observations belong to neither speaker. Because the share holds for every
+prefix, any later cut (2B, the token budget) keeps it.
+
+An assistant's long replies yield many facts and a person's short turns few. In one held-out
+LongMemEval conversation about the person's painting, the assistant's tips outnumbered what the
+person said six to one and filled every slot, so advice about their painting was written without
+anything they said about it.
+
 ## 12. Cut and token budgets
 
 All token counts use `o200k_base`.
@@ -538,6 +552,7 @@ or background requests are never scoped.
 | `enable_temporal_retrieval` | Removes the temporal arm and the date analysis. |
 | `enable_reranking` | When false, downgrades `cross_encoder` to `rrf`. Never changes `interleave`. |
 | `recall_prefer_observations` | Default for §11: **on**. A raw fact an observation already covers only spends budget; on LongMemEval it crowded the person's own events out of it. |
+| `recall_speaker_min_share` | §11.1: each speaker's least share of the ranking, 0 to 0.5; default **0.25**, 0 turns it off. |
 | `recall_budget_function` and the fixed, adaptive, min and max numbers | §3. |
 
 Every other constant in this spec is deployment-level, not per bank.

@@ -3,7 +3,7 @@ import { btree_gin } from "@electric-sql/pglite/contrib/btree_gin";
 import { pg_trgm } from "@electric-sql/pglite/contrib/pg_trgm";
 import { vector } from "@electric-sql/pglite-pgvector";
 import type { SqlClient, SqlPool } from "../db";
-import { renderAll } from "../migrations";
+import { MIGRATIONS, renderAll } from "../migrations";
 
 /**
  * A real Postgres in-process (PGlite, Postgres compiled to WASM) with the
@@ -42,8 +42,9 @@ function mutex() {
 
 /**
  * `dataDir` keeps the database on disk between runs (the eval harness reuses
- * an expensive ingestion across answer-side experiments). An existing
- * directory is opened as-is; a new one gets the schema.
+ * an expensive ingestion across answer-side experiments). A new directory
+ * gets the schema; an existing one gets every migration after the baseline
+ * (each is idempotent), so a database kept from an older version still opens.
  */
 export async function createTestDatabase(opts: { dimensions?: number; dataDir?: string } = {}): Promise<TestDatabase> {
   const db = await PGlite.create({ extensions: { vector, pg_trgm, btree_gin }, ...(opts.dataDir ? { dataDir: opts.dataDir } : {}) });
@@ -56,6 +57,9 @@ export async function createTestDatabase(opts: { dimensions?: number; dataDir?: 
       GRANT USAGE ON SCHEMA memory TO ${APP_LOGIN_ROLE};
       GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA memory TO ${APP_LOGIN_ROLE};
     `);
+  } else {
+    const dims = opts.dimensions ?? TEST_DIMENSIONS;
+    for (const m of MIGRATIONS.slice(1)) await db.exec(m.render({ dimensions: dims }));
   }
 
   const lock = mutex();

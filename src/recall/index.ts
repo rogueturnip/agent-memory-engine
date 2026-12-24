@@ -26,6 +26,7 @@ import {
   interleave,
   normaliseScores,
   passthroughBase,
+  balanceSpeakers,
   preferObservations,
   prepareLists,
   proofNorm,
@@ -57,6 +58,7 @@ import {
   type Reranker,
   type RerankingMode,
   type TagFilter,
+  type Speaker,
 } from "./types";
 
 export * from "./types";
@@ -169,11 +171,16 @@ async function bankExists(pool: SqlPool, scope: MemoryScope, viewer: Viewer): Pr
   });
 }
 
+/** A fact's speaker: the assistant's own words are `experience`; everything else came from the person. */
+const speakerOfFact = (t: "world" | "experience"): Speaker => (t === "experience" ? "assistant" : "person");
+
 function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
   return {
     id: p.id,
     text: p.text,
     type: p.factType,
+    // An observation's comes from its sources, which recall fills in once it has loaded them.
+    speaker: p.factType === "observation" ? null : speakerOfFact(p.factType),
     entities: [],
     context: p.context,
     occurredStart: iso(p.occurredStart),
@@ -399,6 +406,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   if (prefer && types.includes("observation") && (types.includes("world") || types.includes("experience"))) {
     scored = preferObservations(scored, 2 * B);
   }
+  scored = balanceSpeakers(scored, settings.recallSpeakerMinShare);
   scored = scored.slice(0, 2 * B);
 
   const include = request.include ?? {};
@@ -502,6 +510,15 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       return out;
     };
     for (const [i, s] of kept.entries()) facts[i]!.origins = originsOf(s.payload);
+    // Who said an observation: the person, the assistant, or `both` when it merges their words.
+    for (const [i, s] of kept.entries()) {
+      if (s.payload.factType !== "observation") continue;
+      const said = new Set(s.payload.sourceMemoryIds.flatMap((id) => {
+        const src = sources.get(id);
+        return src && src.factType !== "observation" ? [speakerOfFact(src.factType)] : [];
+      }));
+      facts[i]!.speaker = said.size === 0 ? null : said.size > 1 ? "both" : [...said][0]!;
+    }
 
     // §12.4 source facts.
     let sourceFacts: Record<string, RecallFact> | undefined;
@@ -575,6 +592,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   if (result.results.length === 0 && !(await bankExists(deps.pool, scope, viewer))) {
     throw notFound(`bank ${scope.bankId} not found`);
   }
+  if (window) result.timeWindow = { start: window.start.toISOString(), end: window.end.toISOString() };
   if (request.trace) {
     result.trace = {
       budget: B,

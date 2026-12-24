@@ -1,7 +1,7 @@
 import type { Tx } from "../db";
 import { visibilityColumns, type MemoryScope, type Visibility } from "../scope";
 import { buildTagSql, matchesTagFilter } from "./tags";
-import { RECALL_CONSTANTS as K, type FactType, type TagFilter } from "./types";
+import { FACT_TYPES, RECALL_CONSTANTS as K, type FactType, type TagFilter } from "./types";
 
 /**
  * The four retrieval arms (spec/recall.md §5–§8).
@@ -192,6 +192,17 @@ export interface SemanticBm25Options {
   filters: ArmFilters;
 }
 
+/**
+ * A fact type written into the SQL, checked against the fixed list: the HNSW indexes are partial,
+ * one per type (migrations/baseline.ts), and a type passed as a value cannot select one. With the
+ * constant, the planner can choose between the index and an exact scan; at 25,000 facts of the
+ * scale test it still chose the exact scan, and forcing the index there was slower.
+ */
+function factTypeLiteral(ft: string): FactType {
+  if (!(FACT_TYPES as readonly string[]).includes(ft)) throw new Error(`unknown fact type: ${ft}`);
+  return ft as FactType;
+}
+
 export async function runSemanticAndBm25(
   tx: Tx,
   scope: MemoryScope,
@@ -213,7 +224,7 @@ export async function runSemanticAndBm25(
   for (const ft of o.types) {
     parts.push(`(SELECT u.id::text AS id, u.fact_type, 'semantic' AS arm, (1 - (u.embedding <=> ${q}))::float8 AS score
        FROM memory.memory_units u
-      WHERE u.tenant_id = ${t} AND u.bank_id = ${b} AND u.fact_type = ${p.add(ft)}
+      WHERE u.tenant_id = ${t} AND u.bank_id = ${b} AND u.fact_type = '${factTypeLiteral(ft)}'
         AND u.embedding IS NOT NULL
         AND 1 - (u.embedding <=> ${q}) >= ${floor}
         AND ${filterSql("u", p, o.filters)}

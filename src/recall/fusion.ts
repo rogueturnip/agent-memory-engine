@@ -234,6 +234,46 @@ export function preferObservations(rows: readonly Scored[], window: number): Sco
   return rows.filter((r) => r.payload.factType === "observation" || !covered.has(r.payload.id));
 }
 
+/**
+ * §11.1 Neither speaker crowds out the other. Every prefix of the ranking holds at least
+ * `minShare` of each speaker's facts (the person's `world`, the assistant's `experience`) while
+ * that speaker has results left; otherwise the order is the ranking's. Observations belong to
+ * neither. A cut anywhere later (2B, the token budget) keeps the share.
+ *
+ * An assistant's long replies yield many facts, a person's short turns few: in a conversation
+ * about their painting the assistant's tips outnumbered what they said six to one, and filled
+ * every slot. Advice about their painting needs what they said.
+ */
+export function balanceSpeakers(rows: readonly Scored[], minShare: number): Scored[] {
+  const speakerOf = (r: Scored) => (r.payload.factType === "world" ? "person" : r.payload.factType === "experience" ? "assistant" : null);
+  const lanes = { person: rows.filter((r) => speakerOf(r) === "person"), assistant: rows.filter((r) => speakerOf(r) === "assistant") };
+  if (minShare <= 0 || lanes.person.length === 0 || lanes.assistant.length === 0) return [...rows];
+  const share = Math.min(minShare, 0.5);
+  const used = new Set<Scored>();
+  const at = { person: 0, assistant: 0, all: 0 };
+  const count = { person: 0, assistant: 0 };
+  const out: Scored[] = [];
+  while (out.length < rows.length) {
+    const need = Math.floor((out.length + 1) * share);
+    let next: Scored | undefined;
+    for (const s of ["person", "assistant"] as const) {
+      if (count[s] >= need) continue;
+      while (at[s] < lanes[s].length && used.has(lanes[s][at[s]]!)) at[s]++;
+      next = lanes[s][at[s]];
+      if (next) break;
+    }
+    if (!next) {
+      while (used.has(rows[at.all]!)) at.all++;
+      next = rows[at.all]!;
+    }
+    used.add(next);
+    out.push(next);
+    const s = speakerOf(next);
+    if (s) count[s]++;
+  }
+  return out;
+}
+
 // ── §12 budgets ────────────────────────────────────────────────────────────
 
 /** Greedy by rank; a fact that does not fit is skipped. Nothing fits → the top fact whole. */

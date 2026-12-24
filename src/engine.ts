@@ -46,7 +46,8 @@ import { exportPerson, forgetPerson, type ForgetResult, type PersonMemoryExport 
 import { forgetDocuments, type ForgetDocumentsResult } from "./documents";
 import { notFound } from "./errors";
 import { OperationsQueue, type JobTransport, type Operation, type OperationHandler, type QueueLogger, type RunResult } from "./operations";
-import { SYSTEM, assertScope, type MemoryScope } from "./scope";
+import { SYSTEM, assertScope, assertViewer, type MemoryScope } from "./scope";
+import { tally, type TallyRequest, type TallyResult } from "./tally";
 import { SKILL_CATALOG } from "./skills/catalog.generated";
 import { memoryAgentInstructions, SkillRegistry, type SkillHostOptions, type SkillRule } from "./skills/registry";
 import { parseDefensePolicy } from "./retain/defense";
@@ -85,6 +86,12 @@ export interface MemoryEngineOptions {
   };
   /** Embed texts in order. Every vector must have the dimension the baseline was rendered with. */
   embed(texts: string[]): Promise<number[][]>;
+  /**
+   * Embed one search query. Give it when the embedding model wants a query marked apart from the
+   * text it is searched against (EmbeddingGemma's `task: search result | query: …`, Qwen3-Embedding's
+   * instruction); `embed` then handles stored text. Default: `embed([query])`.
+   */
+  embedQuery?(query: string): Promise<number[]>;
   /** Secret/PII screening applied before anything reaches a model. Default: off. */
   defense?: unknown;
   /** A hosted cross-encoder. Absent: results keep their fusion order. */
@@ -113,6 +120,8 @@ const noop: EngineLogger = { info: () => undefined, warn: () => undefined, error
 
 /** Reflect calls that write (or reason toward) the answer itself, as opposed to the mechanical passes. */
 const WRITES_ANSWER = new Set(["loop", "closing", "synthesis", "reduce"]);
+/** The calls whose output IS the answer: a one-pass answer, and reflect's closing, synthesis and reduce. */
+const ANSWERS = new Set(["answer", "closing", "synthesis", "reduce"]);
 
 /**
  * Operation kinds and skill rules grow with each milestone (retain in M1/M2,
@@ -136,9 +145,12 @@ export const SKILL_RULES: readonly SkillRule[] = [
   { job: "reflector", skill: "long-context-synthesis", mode: "conditional", when: (c) => c["phase"] === "reduce" },
   { job: "reflector", skill: "answer-length-rewrite", mode: "conditional", when: (c) => c["phase"] === "rewrite" },
   { job: "reflector", skill: "reflect-structured-extraction", mode: "conditional", when: (c) => c["phase"] === "structured" },
-  { job: "reflector", skill: "memory-answering", mode: "conditional", when: (c) => c["phase"] === "answer" },
-  // One-pass answering has no skill tool to load it on demand, so it reads the time rules up front (about 650 tokens).
-  { job: "reflector", skill: "temporal-questions", mode: "conditional", when: (c) => c["phase"] === "answer" },
+  // One answering policy: a one-pass answer and every reflect step that writes the answer read the
+  // same rules (advice is always given, a figure they never gave is not known, dates count from the
+  // asking day). The search loop does not: it decides what to look for, not what to say.
+  { job: "reflector", skill: "memory-answering", mode: "conditional", when: (c) => ANSWERS.has(String(c["phase"])) },
+  // The step that writes an answer has no skill tool to load it on demand, so it reads the time rules up front (about 650 tokens).
+  { job: "reflector", skill: "temporal-questions", mode: "conditional", when: (c) => ANSWERS.has(String(c["phase"])) },
   // On demand: offered to the reflect loop through Mastra's skill tools; the agent loads one when a question needs it.
   { job: "reflector", skill: "temporal-questions", mode: "on-demand" },
   { job: "reflector", skill: "conflicting-memories", mode: "on-demand" },
@@ -178,6 +190,12 @@ export interface MemoryEngine {
    * the directives this viewer is subject to.
    */
   reflect(scope: MemoryScope, viewer: Viewer, request: ReflectRequest): Promise<ReflectResult>;
+  /**
+   * Count or add up things the person told you about, across every conversation, as THIS
+   * viewer: the reflector model picks which recorded things the question means, and code
+   * does the arithmetic. Hand `text` to the model that writes the answer.
+   */
+  tally(scope: MemoryScope, viewer: Viewer, request: TallyRequest): Promise<TallyResult>;
   /**
    * Mental models: documents that answer one standing question, kept up to
    * date from memory (spec/mental-models.md). Each has a visibility and is
@@ -400,6 +418,8 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     logger: log,
   });
   const skills = new SkillRegistry(SKILL_CATALOG, SKILL_RULES, opts.skills, (msg) => log.info({}, msg));
+  // A search query, embedded as one (see `embedQuery`); stored text always goes through `embed`.
+  const embedQuery = opts.embedQuery ?? (async (q: string) => (await opts.embed([q]))[0]!);
   const defense = parseDefensePolicy(opts.defense ?? { enabled: false, rules: [] });
   // Every agent opts out of the default error processors @mastra/core gives
   // each Agent (added after 1.67). They retry a transient model error twice on
@@ -447,6 +467,13 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     id: "memory-reflect-writer",
     name: "memory-reflect-writer",
     instructions: memoryAgentInstructions("You write from evidence a long-term memory retrieved. Follow the activated skills exactly and reply with exactly what they ask for."),
+    model: reflectorModel,
+    errorProcessorDefaults: false,
+  });
+  const tallyPicker = new Agent({
+    id: "memory-tally-picker",
+    name: "memory-tally-picker",
+    instructions: memoryAgentInstructions("You decide which recorded things a question counts. Reply with exactly what you are asked for."),
     model: reflectorModel,
     errorProcessorDefaults: false,
   });
@@ -531,7 +558,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
       return recall(
         {
           pool: opts.pool,
-          embedQuery: async (text) => (await opts.embed([text]))[0]!,
+          embedQuery,
           reranker: opts.reranker,
           settings: {
             enableTextSearch: cfg.enableTextSearch,
@@ -539,6 +566,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
             enableTemporalRetrieval: cfg.enableTemporalRetrieval,
             enableReranking: cfg.enableReranking,
             recallPreferObservations: cfg.recallPreferObservations,
+            recallSpeakerMinShare: cfg.recallSpeakerMinShare,
             recallBudgetFunction: cfg.recallBudgetFunction,
             textSearchConfig: opts.textSearchConfig ?? "english",
           },
@@ -548,6 +576,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
         request,
       );
     },
+    tally: (scope, viewer, request) => tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), request),
     async reflect(scope, viewer, request) {
       assertScope(scope);
       const bank = await system(scope, (tx) => getBank(tx, scope));
@@ -561,7 +590,9 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
           writer,
           skills,
           recall: (req) => engine.recall(scope, viewer, req),
-          embed: opts.embed,
+          // Reflect embeds only search queries (its page search), so they go through the query embedder.
+          embed: (texts) => Promise.all(texts.map(embedQuery)),
+          count: async (question, asOf) => (await tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), { question, asOf })).text,
           cfg: await configFor(scope),
           bank: { mission: bank.mission, disposition: bank.disposition },
         },

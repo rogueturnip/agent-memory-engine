@@ -68,6 +68,8 @@ export interface ConsolidationContext {
 interface PendingFact extends BatchFact, FetchedFact {
   tags: string[];
   visibility: Visibility;
+  /** The person's words or the assistant's: part of the batch key, and of which observations it may join. */
+  speaker: "person" | "assistant";
   resolved: ResolvedScopes;
   key: string;
 }
@@ -109,6 +111,7 @@ function scopeFilterSql(scopes: readonly string[][] | null | undefined, param: n
 interface FactRow {
   id: string;
   text: string;
+  fact_type: "world" | "experience";
   tags: string[];
   observation_scopes: unknown;
   visibility: string;
@@ -249,7 +252,7 @@ async function fetchPending(deps: ConsolidationDeps, limit: number, scopes: stri
   const read = parallel ? limit * 5 : limit;
   const { rows } = await withScope(deps.pool, scope, SYSTEM, (tx) =>
     tx.query<FactRow>(
-      `SELECT id, text, tags, observation_scopes, visibility, audience, owner_user_id, occurred_start, occurred_end, mentioned_at, updated_at
+      `SELECT id, text, fact_type, tags, observation_scopes, visibility, audience, owner_user_id, occurred_start, occurred_end, mentioned_at, updated_at
          FROM memory.memory_units
         WHERE tenant_id = $1 AND bank_id = $2 AND ${PENDING} AND ${scopeFilterSql(scopes, 4)}
         ORDER BY created_at ASC NULLS LAST, id ASC LIMIT $3`,
@@ -261,6 +264,7 @@ async function fetchPending(deps: ConsolidationDeps, limit: number, scopes: stri
   const unresolvable: string[] = [];
   for (const r of rows) {
     const visibility = visibilityFromRow(r);
+    const speaker = r.fact_type === "experience" ? "assistant" : "person";
     const own = observationScopesSchema.safeParse(r.observation_scopes);
     const setting: ObservationScopes = r.observation_scopes !== null && own.success ? own.data : cfg.defaultObservationScopes;
     let resolved: ResolvedScopes;
@@ -277,8 +281,9 @@ async function fetchPending(deps: ConsolidationDeps, limit: number, scopes: stri
       text: r.text,
       tags: r.tags,
       visibility,
+      speaker,
       resolved,
-      key: batchKey(visibility, resolved),
+      key: batchKey(visibility, speaker, resolved),
       occurredStart: at(r.occurred_start),
       occurredEnd: at(r.occurred_end),
       mentionedAt: at(r.mentioned_at),
@@ -440,7 +445,10 @@ async function consolidateOnce(
     ),
   );
   // A failed recall is not "no related observations" — that would turn an update into a duplicate. It throws above.
-  const poolIds = [...new Set(recalls.flatMap((r) => r.results.map((x) => x.id)))];
+  // Only observations of the same speaker: the person's facts never join one built from the
+  // assistant's words, nor a summary that already mixes the two (written before they were kept apart).
+  const speaker = batch[0]!.speaker;
+  const poolIds = [...new Set(recalls.flatMap((r) => r.results.filter((x) => x.speaker === speaker).map((x) => x.id)))];
   const pool = await loadPool(deps, poolIds, visibility);
 
   const resolved = deps.skills.resolve("consolidator", { nearCapacity: remaining !== null && remaining <= batch.length });
@@ -459,6 +467,7 @@ async function consolidateOnce(
     buildConsolidationMessage({
       mission: settings.mission,
       remaining,
+      speaker,
       facts: batch,
       pool,
       sourceFactsMaxTokens: settings.sourceFactsMaxTokens,

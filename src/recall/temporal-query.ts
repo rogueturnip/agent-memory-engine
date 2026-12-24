@@ -267,6 +267,44 @@ const PHRASE_CLASSES: readonly PhraseClass[] = [
   },
 ];
 
+// ---------------------------------------------------------------------------------------------
+// A span back from today: "in the last four months", "over the past two weeks"
+// ---------------------------------------------------------------------------------------------
+
+const COUNT_WORDS: Readonly<Record<string, number>> = {
+  a: 1, one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, "a couple of": 2, "couple of": 2, few: 3, "a few": 3, several: 3,
+};
+
+/**
+ * `(the) last|past [N] day(s)|week(s)|month(s)|year(s)`: from N units before today through today.
+ * Without a count it is one unit ("in the past year"). Bare "last month" / "last week" are left to
+ * their phrase classes, which mean the calendar month or week before this one; "the last month"
+ * and "past month" mean the span. English only, like the parser fallback it pre-empts: without
+ * it "four months" was read as the single day four months ago.
+ */
+const SPAN_BACK = new RegExp(
+  `${B}(the\\s+)?(last|past)\\s+(?:(\\d{1,3}|${Object.keys(COUNT_WORDS).sort((a, b) => b.length - a.length).map((w) => w.replace(/ /g, "\\s+")).join("|")})\\s+)?(day|week|month|year)s?${E}`,
+  "u",
+);
+
+function matchSpanBack(q: string, ref: Date): TimeWindow | undefined {
+  const m = SPAN_BACK.exec(q);
+  if (!m) return undefined;
+  const [, article, word, count, unit] = m;
+  if (!article && word === "last" && !count) return undefined; // "last month": the calendar month
+  const n = count === undefined ? 1 : /^\d+$/.test(count) ? Number(count) : COUNT_WORDS[count.replace(/\s+/g, " ")]!;
+  if (!(n >= 1)) return undefined;
+  const { y, m: mo, d } = refDay(ref);
+  const today = dayStartMs(y, mo, d);
+  if (unit === "day" || unit === "week") return dayRange(today - n * (unit === "week" ? 7 : 1) * DAY_MS, today);
+  // Calendar months and years back, the day clamped to the month's end (May 31 − 3 months = Feb 28).
+  const months = unit === "year" ? n * 12 : n;
+  const first = new Date(dayStartMs(y, mo - months, 1));
+  const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
+  return dayRange(dayStartMs(first.getUTCFullYear(), first.getUTCMonth(), Math.min(d, lastDay)), today);
+}
+
 /** Full month names per language (no abbreviations: "mar", "jan" collide with words), 0-based index. */
 const MONTH_NAMES: readonly (readonly string[])[] = [
   ["january", "enero", "gennaio", "janvier", "januar", "jänner", "январ[ьяе]"],
@@ -457,6 +495,9 @@ function fallback(q: string, ref: Date): TimeWindow | null {
  */
 export function analyzeQueryTime(query: string, ref: Date): TemporalAnalysis {
   const q = query.normalize("NFKC").toLowerCase();
+
+  const span = matchSpanBack(q, ref);
+  if (span) return span;
 
   for (const phraseClass of PHRASE_CLASSES) {
     if (phraseClass.pattern.test(q)) return phraseClass.window(ref);

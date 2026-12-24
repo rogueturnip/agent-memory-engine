@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ensureBank } from "../banks";
 import { withScope } from "../db";
 import { Defer, NonRetryable, OperationsQueue, RetryAt, type EnqueueMessage, type OperationHandler } from "../operations";
@@ -272,11 +272,14 @@ describe("cancel and the run lease", () => {
     });
     const scope = await freshBank();
     const { id } = await q.submit(scope, { kind: "slow", payload: {} });
+    // Each run is waited for until it has claimed the op: a fixed pause was too short on a busy
+    // CI server, and run 2 had not claimed it when the assertion below looked.
+    const claimed = () => vi.waitFor(async () => expect((await q.get(scope, id))!.status).toBe("processing"), { timeout: 5_000, interval: 10 });
     const stale = q.run(id);
-    await new Promise((r) => setTimeout(r, 30));
+    await claimed();
     expect(await q.sweep({ graceMs: 60_000, staleMs: 0 })).toMatchObject({ recovered: 1 });
     const fresh = q.run(id);
-    await new Promise((r) => setTimeout(r, 30));
+    await claimed();
 
     gates[0]!.release(); // the stale run finishes first
     expect(await stale).toBe("cancelled"); // its write was refused…

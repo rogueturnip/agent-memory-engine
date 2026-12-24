@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 2
+  version: 3
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -50,6 +50,26 @@ When several sentences describe one thing, write ONE fact that holds all of it.
 - `entities`: a flat list of strings naming the people, organisations, places, units,
   objects and topics the fact is about. Use `user` when the fact is about the person
   speaking. Strings only — never objects.
+- `tally`: when a `world` fact records ONE countable thing the person did or has — bought,
+  ordered, sold, fixed, assembled, attended, visited, read, watched, made, cooked, owns —
+  describe it so it can be counted later. Someone may later ask "how many things did I fix?"
+  as well as "how many did I buy?", so a repair or a sale counts as much as a purchase: `{"kind": "...", "item": "...", "status": "done", "amount": 600, "unit": "USD",
+  "quantity": 1}`.
+  - `kind`: the general category, one or two lowercase words: `purchase`, `workshop`,
+    `trip`, `book`, `concert`, `doctor visit`, `repair`, `sale`, `assembly`. Ordering
+    something is a `purchase`.
+  - `item`: the specific thing, as named ("Casper mattress", "photography workshop",
+    "kitchen table leg").
+  - `status`: `done` when it happened or they say they did it, `planned` when it has not
+    happened yet, `cancelled` when it was called off.
+  - `amount` and `unit`: what it cost or took, when the chunk says: money as a number with
+    its currency code (`USD`, `EUR`), time in `hours` or `days`, distance in `km` or `miles`.
+    A price they say they paid always goes in `amount` ("I paid $500 to attend" → `500`,
+    `USD`), and in the fact's `what` too. Leave both out only when the chunk gives no
+    figure. `quantity`: how many, when more than one of the same item.
+  - A summary of several things ("I've been to five workshops this year") is NOT a tally:
+    it would be counted again on top of each one. Give a tally only to each single thing.
+  - Leave `tally` out of every other fact: states, preferences, and anything the assistant said.
 
 ## Language
 
@@ -69,7 +89,8 @@ Reply with exactly one JSON object and nothing else:
 ```json
 {"facts": [{"what": "...", "when": "...", "where": "...", "who": "...", "why": "...",
   "fact_kind": "event", "occurred_start": "2026-05-01", "occurred_end": "2026-05-01",
-  "fact_type": "world", "entities": ["..."], "causal_relations": []}]}
+  "fact_type": "world", "entities": ["..."], "causal_relations": [],
+  "tally": {"kind": "purchase", "item": "...", "status": "done", "amount": 600, "unit": "USD"}}]}
 ```
 
 An empty chunk, or one with nothing worth keeping, is `{"facts": []}` — that is a valid answer.

@@ -40,20 +40,21 @@ describe("resolveScopes (§4)", () => {
 });
 
 describe("batchKey", () => {
-  it("separates visibility levels, owners and scope shapes", () => {
+  it("separates visibility levels, owners, speakers and scope shapes", () => {
     const one = resolveScopes(["a"], "combined");
     const keys = new Set([
-      batchKey(TENANT, one),
-      batchKey({ level: "audience", audience: "board" }, one),
-      batchKey({ level: "private", ownerUserId: "u1" }, one),
-      batchKey({ level: "private", ownerUserId: "u2" }, one),
-      batchKey(TENANT, resolveScopes(["a"], "per_tag")),
+      batchKey(TENANT, "person", one),
+      batchKey(TENANT, "assistant", one),
+      batchKey({ level: "audience", audience: "board" }, "person", one),
+      batchKey({ level: "private", ownerUserId: "u1" }, "person", one),
+      batchKey({ level: "private", ownerUserId: "u2" }, "person", one),
+      batchKey(TENANT, "person", resolveScopes(["a"], "per_tag")),
     ]);
-    expect(keys.size).toBe(5);
+    expect(keys.size).toBe(6);
   });
 
   it("cannot be forged by a tag that looks like a separator", () => {
-    expect(batchKey(TENANT, { scopes: [["a|b"]], shape: "combined" })).not.toBe(batchKey(TENANT, { scopes: [["a", "b"]], shape: "combined" }));
+    expect(batchKey(TENANT, "person", { scopes: [["a|b"]], shape: "combined" })).not.toBe(batchKey(TENANT, "person", { scopes: [["a", "b"]], shape: "combined" }));
   });
 });
 

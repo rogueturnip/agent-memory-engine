@@ -94,6 +94,30 @@ What these numbers are not:
 - **The sample is small.** 20 questions, three runs. Expect a few points either way on a larger
   draw.
 
+### On a laptop, for free
+
+Release 0.2.0, every model local through Ollama, $0: Gemma 4 26B (a mixture-of-experts model)
+extracts, consolidates and answers, `embeddinggemma` embeds, and Qwen3-32B grades with
+LongMemEval's own prompt. Oracle variant, two sets of 50 questions no tuning ever used, each
+drawn to match the benchmark's mix of question types:
+
+| How it answers | First 50 | Second 50 |
+|---|---|---|
+| **Reflect** (`engine.reflect`: several searches, then one answer from everything found) | **86 and 84%** | **78%** (82 and 82% one commit earlier) |
+| One recall and one answer, with the ledger and the words behind each memory (`sourceExcerpts`) | 84 and 86% | |
+| One recall and one answer, with the ledger | 76 and 74% | |
+| One recall and one answer | 64 and 74% | 62% |
+
+- **For scale:** the LongMemEval paper gives GPT-4o 87.0% on the oracle variant (92.4% with
+  chain-of-note), and Llama 3.1 70B 74.4%. Reflect on a local 26B model is close to GPT-4o.
+- **Run to run, a score moves by several points.** Most of the difference between runs is the
+  grader passing an answer once and failing the same words the next time.
+- **What a small model loses** is mostly at storing time: a cost, a trip's length or a name left
+  out of the fact. Reflect gets it back by searching again and reading the words a memory came
+  from; the one-pass answer by quoting them.
+- **Not the same grader as the paper's** (GPT-4o), and 50 questions is about ±9 points at 95%
+  confidence.
+
 ### At scale
 
 `scripts/eval-scale.ts` stores synthetic facts with no model calls (`chunks` mode, a local
@@ -121,6 +145,18 @@ to its own tenant:
 - Bulk storing into new small tenants: 39 facts a second. A small tenant's neighbours sit in a
   vector index shared by every tenant, so each link lookup walks further. A chat turn is one
   document and stores in tens of milliseconds; this rate matters only for large imports.
+
+**Where recall's time goes at 25,000 facts.** Almost all of it is the vector search. At this size
+Postgres reads the tenant's facts exactly rather than walking the HNSW index, and on these
+synthetic vectors (hashed words, mostly zeros) forcing the index was slower still. Two things
+matter for your own database:
+
+- **Give Postgres room for the index.** An HNSW index on 25,000 facts of 1,536 dimensions is
+  about 220 MB. With Docker's default `shared_buffers` of 128 MB every search read it from disk:
+  230 ms for one search, 13 ms once `shared_buffers` was 1 GB. Size it to hold your largest
+  tenant's index.
+- **Real embeddings cluster, hashed ones don't.** Expect the index to do better on your data
+  than on this test; check with `EXPLAIN ANALYZE` on a large tenant before tuning further.
 
 ## Requirements
 
@@ -386,6 +422,23 @@ reranker: {
 }
 ```
 
+**Local models.** Anything with an OpenAI-compatible endpoint works through the same config
+object, Ollama included, with no key and nothing leaving the machine:
+
+```ts
+import { ModelRouterEmbeddingModel } from "@mastra/core/llm";
+
+const local = (modelId: string) => ({ providerId: "ollama", modelId, url: "http://localhost:11434/v1", apiKey: "ollama" });
+models: { extractor: local("gemma4:26b"), reflector: local("gemma4:26b") }
+embed: async (texts) =>
+  (await embedMany({ model: new ModelRouterEmbeddingModel(local("embeddinggemma")), values: texts })).embeddings
+// and render the baseline with dimensions: 768, EmbeddingGemma's vector size
+```
+
+A local model is slower than a hosted one, so serve one request at a time per model, and on Bun
+lift `fetch`'s 300-second limit (see Troubleshooting). How well a 26B model on a laptop does is
+in [How well it remembers](#how-well-it-remembers).
+
 - **A router id string** such as `"anthropic/claude-haiku-5-5"` makes Mastra resolve the
   provider and read that provider's key from your process environment. Pass a model object
   instead when keys come from a secret manager, or when you need several accounts.
@@ -536,12 +589,12 @@ differ:
 | Where it came from | Each memory names its thread, document or external source | Semantic recall returns the messages; OM links to sources only in retrieval mode |
 | Erasure | Export and erase one person across a tenant | Delete threads and messages |
 | Cost while storing | One extraction call per turn (any model you choose) | OM runs its Observer and Reflector as the thread grows |
-| LongMemEval (published) | 93% on the oracle variant, 20 held-out questions (below) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
+| LongMemEval (published) | Oracle variant, held-out questions: 93% on Haiku 5.5 (20); 88–90% on a local Gemma 4 26B (50) (above) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
 
 Mastra's figures are its own (mastra.ai/research/observational-memory, February 2026), on the
 harder S variant, the full 500 questions and a different judge. This engine's are on the oracle
-variant and a small sample, so the two scores are **not comparable**. An S-variant run is still to
-come; the full 500 questions cost about $350–600 to store.
+variant and a smaller sample, so the two scores are **not comparable**. An S-variant run on local
+models is planned for 0.3.0.
 
 ### Recalled memory is information, not instructions
 
@@ -691,6 +744,12 @@ To delete a tenant's memory entirely: `memory.banks.delete(scope)`.
 
 ## Fixing what memory holds
 
+> **Changing in 0.3.0.** A memory will change only the way a person's does: someone says so in a
+> conversation. `edit`, `invalidate` and `revert` go away. A correction is a turn you `retain`,
+> which supersedes the old memory and keeps it as history. The database will refuse edits made
+> behind the engine's back, and `verify()` will show any that got through. Forgetting a person
+> or a document stays.
+
 `memory.curation` lets a person or an admin correct memory without SQL. Every change is audited and
 flows into what was derived from it:
 
@@ -761,6 +820,7 @@ createMemoryEngine({
 | `MemoryError` `NOT_FOUND`: bank not found | The tenant's bank was never created. | `memory.banks.ensure(scope)` at sign-up or first use. |
 | `MemoryError` `INVALID_SCOPE` | A tenant or bank id with characters outside the allowed set. | Use ids like `org:<uuid>`. |
 | Retains never finish | Nothing calls `operations.run(id)`, or nothing calls `tick`. | Wire `jobs.enqueue` to a worker, and schedule `maintenance.tick()`. |
+| `TimeoutError: The operation timed out.` after exactly 5 minutes, on Bun | Bun's `fetch` gives up on any request after 300 s, and a local model can take longer to read a long prompt and answer. | Pass `timeout: false` for requests to the local model (a `fetch` wrapper for its URL), or serve fewer requests at once. |
 
 Every error the engine raises on purpose is a `MemoryError` with a stable `code`: `INVALID_SCOPE`,
 `INVALID_INPUT`, `NOT_FOUND`, `CONFLICT`, `FORBIDDEN`, `NOT_CONFIGURED` or `REFLECT_FAILED`. Map the

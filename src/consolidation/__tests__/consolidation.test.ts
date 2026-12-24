@@ -210,6 +210,49 @@ describe("the basic loop", () => {
   });
 });
 
+describe("who said it — the person's words and the assistant's are never merged", () => {
+  /** Retain facts, then mark them the assistant's own words (what extraction files as `experience`). */
+  async function assistantSaid(scope: MemoryScope, texts: string[]) {
+    const ids = await remember(scope, texts);
+    await db.superuser(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
+    return ids;
+  }
+
+  it("puts them in separate calls, and tells the model when the facts are the assistant's", async () => {
+    const scope = fresh();
+    const theirs = await remember(scope, ["Airport to hotel by train costs $10."]);
+    const mine = await assistantSaid(scope, ["Airport to hotel by taxi costs 20,000 yen."]);
+    await drain();
+
+    expect(consolidator.calls.length).toBe(2);
+    const callOf = (id: string) => consolidator.calls.find((c) => read(c).facts.some((f) => f.id === id))!;
+    expect(read(callOf(theirs[0]!)).facts.map((f) => f.id)).toEqual(theirs);
+    expect(read(callOf(mine[0]!)).facts.map((f) => f.id)).toEqual(mine);
+    expect(callOf(mine[0]!).user.join("\n")).toContain("## Whose words");
+    expect(callOf(theirs[0]!).user.join("\n")).not.toContain("## Whose words");
+  });
+
+  it("shows a fact only observations of the same speaker, so neither can be folded into the other", async () => {
+    const scope = fresh();
+    await remember(scope, ["Airport to hotel by train costs $10."]);
+    await assistantSaid(scope, ["Airport to hotel by train costs 2,520 yen."]);
+    await drain();
+    const obs = await units(scope);
+    const theirObs = obs.find((o) => o.text.includes("$10"))!;
+    const myObs = obs.find((o) => o.text.includes("yen"))!;
+
+    consolidator.calls.length = 0;
+    const later = await remember(scope, ["Airport to hotel by train costs $10, my friend said."]);
+    const laterMine = await assistantSaid(scope, ["Airport to hotel by train costs 2,520 yen, the assistant said."]);
+    await drain();
+    const shown = (id: string) => read(consolidator.calls.find((c) => read(c).facts.some((f) => f.id === id))!).observations.map((o) => o.id);
+    expect(shown(later[0]!)).toContain(theirObs.id);
+    expect(shown(later[0]!)).not.toContain(myObs.id);
+    expect(shown(laterMine[0]!)).toContain(myObs.id);
+    expect(shown(laterMine[0]!)).not.toContain(theirObs.id);
+  });
+});
+
 describe("visibility — derived knowledge never widens who can see it", () => {
   it("each model call holds ONE visibility level; each observation is written at its facts' level", async () => {
     const scope = fresh();

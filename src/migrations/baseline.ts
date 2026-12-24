@@ -110,10 +110,16 @@ CREATE EXTENSION IF NOT EXISTS btree_gin;
 CREATE SCHEMA IF NOT EXISTS memory;
 
 -- The role every engine transaction runs as. NOLOGIN, NO bypass: RLS always applies.
+-- Roles are cluster-wide: two databases on one server migrating at once can both find it missing,
+-- and the second CREATE then fails. Losing that race means the role exists, which is the goal.
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'memory_rls') THEN
-    CREATE ROLE memory_rls NOLOGIN NOBYPASSRLS;
+    BEGIN
+      CREATE ROLE memory_rls NOLOGIN NOBYPASSRLS;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
   END IF;
 END
 $$;
