@@ -611,7 +611,8 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
           recall: (req) => engine.recall(scope, viewer, req),
           // Reflect embeds only search queries (its page search), so they go through the query embedder.
           embed: (texts) => Promise.all(texts.map(embedQuery)),
-          count: async (question, asOf) => (await tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), { question, asOf })).text,
+          count: async (question, asOf, knownAt) =>
+            (await tally({ pool: opts.pool, picker: tallyPicker }, scope, assertViewer(viewer), { question, asOf, ...(knownAt ? { knownAt } : {}) })).text,
           cfg: await configFor(scope),
           bank: { mission: bank.mission, disposition: bank.disposition },
         },

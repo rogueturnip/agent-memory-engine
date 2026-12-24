@@ -80,7 +80,13 @@ export interface ToolContext {
   recall(request: RecallRequest): Promise<RecallResult>;
   embed(texts: string[]): Promise<number[][]>;
   /** The request's own filters, applied to every search. */
-  filters: TagFilter & { types?: readonly string[] | null; createdAfter?: string | Date; createdBefore?: string | Date };
+  filters: TagFilter & {
+    types?: readonly string[] | null;
+    createdAfter?: string | Date;
+    createdBefore?: string | Date;
+    /** Every search reads memory as it stood at this moment (recall's `knownAt`). */
+    knownAt?: Date;
+  };
   defaults: ToolDefaults;
   /** Clamp a token argument to [1000, ceiling]. */
   tokenCeiling(): number;
@@ -207,6 +213,7 @@ export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
     tagGroups: ctx.filters.tagGroups,
     createdAfter: ctx.filters.createdAfter,
     createdBefore: ctx.filters.createdBefore,
+    ...(ctx.filters.knownAt ? { knownAt: ctx.filters.knownAt } : {}),
   });
 
   if (offered.has("search_observations")) {
@@ -480,6 +487,19 @@ async function searchPages(ctx: ToolContext, vec: string, limit: number): Promis
 }
 
 /** Which tools this request may use (§2: a tool is offered only when it is usable). */
+/** The knowledge pages this viewer can see that were refreshed after `at`. */
+export async function pagesRefreshedAfter(pool: SqlPool, scope: MemoryScope, viewer: Viewer, at: Date): Promise<string[]> {
+  return withScope(pool, scope, viewer, async (tx) =>
+    (
+      await tx.query<{ id: string }>(`SELECT id FROM memory.memory_mental_models WHERE tenant_id = $1 AND bank_id = $2 AND last_refreshed_at > $3`, [
+        scope.tenantId,
+        scope.bankId,
+        at.toISOString(),
+      ])
+    ).rows.map((r) => r.id),
+  );
+}
+
 export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "excludedMentalModels">, opts: { observations: boolean; ledger?: boolean }): Promise<Set<string>> {
   const out = new Set<string>(["recall", "between"]);
   if (opts.observations) out.add("search_observations");

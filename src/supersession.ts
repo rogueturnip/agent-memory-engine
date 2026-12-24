@@ -28,6 +28,8 @@ export interface Supersession {
   statement?: string | null;
   /** The conversation turn or document the change came from. */
   documentId?: string | null;
+  /** When it was said (the turn's own date, for a conversation retained later). Default: now. */
+  saidAt?: Date | null;
 }
 
 /** Mark the current facts among `oldIds` superseded (or retracted), and record why. Returns the ids changed. */
@@ -61,12 +63,12 @@ async function mark(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Su
   const changed = rows.map((r) => r.id);
   if (changed.length === 0) return [];
   await tx.query(
-    `INSERT INTO memory.memory_supersessions (tenant_id, bank_id, id, old_id, new_id, kind, said_by, statement, document_id, visibility, audience, owner_user_id)
-     SELECT u.tenant_id, u.bank_id, gen_random_uuid(), u.id, n.id, $5, $6, $7, $8, u.visibility, u.audience, u.owner_user_id
+    `INSERT INTO memory.memory_supersessions (tenant_id, bank_id, id, old_id, new_id, kind, said_by, statement, document_id, said_at, visibility, audience, owner_user_id)
+     SELECT u.tenant_id, u.bank_id, gen_random_uuid(), u.id, n.id, $5, $6, $7, $8, coalesce($9::timestamptz, now()), u.visibility, u.audience, u.owner_user_id
        FROM memory.memory_units u
       CROSS JOIN unnest(CASE WHEN cardinality($4::uuid[]) = 0 THEN ARRAY[NULL::uuid] ELSE $4::uuid[] END) AS n(id)
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
-    [scope.tenantId, scope.bankId, changed, [...(s.newIds ?? [])], s.kind, s.saidBy ?? null, s.statement ?? null, s.documentId ?? null],
+    [scope.tenantId, scope.bankId, changed, [...(s.newIds ?? [])], s.kind, s.saidBy ?? null, s.statement ?? null, s.documentId ?? null, s.saidAt?.toISOString() ?? null],
   );
   return changed;
 }

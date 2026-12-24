@@ -17,7 +17,7 @@ import { activationText } from "../skills/registry";
 import { applicableDirectives, listDirectives, type Directive } from "./directives";
 import { Presenter } from "./presenter";
 import { closingMessage, gatheredEvidence, isNeutral, normaliseDisposition, openingMessage, synthesisMessage, type Disposition, type OpeningInput } from "./prompt";
-import { buildTools, newState, offeredTools, TOOL_DEFAULTS, wordsAroundFound, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
+import { buildTools, newState, offeredTools, pagesRefreshedAfter, TOOL_DEFAULTS, wordsAroundFound, type ReflectState, type ToolDefaults, type ToolTraceEntry } from "./tools";
 
 /**
  * REFLECT (spec/reflect.md): answer a question from a tenant's memory, as one
@@ -42,9 +42,16 @@ export interface ReflectRequest extends TagFilter {
   context?: string | null;
   /**
    * When the question is being asked. "Today" for the model, and the anchor for
-   * every relative date its searches resolve. Default: now.
+   * every relative date its searches resolve. Default: `knownAt`, else now.
    */
   asOf?: string | Date;
+  /**
+   * Answer as the engine could have then: every search and the ledger read memory as it
+   * stood at this moment (recall's `knownAt`), and a knowledge page refreshed after it is
+   * not read. Separate from `asOf` on purpose: a "now" a little behind the clock must not
+   * hide what was just said.
+   */
+  knownAt?: string | Date;
   budget?: Budget;
   /** Target length of the VISIBLE answer, in tokens. Never a provider cap. */
   maxTokens?: number | null;
@@ -138,7 +145,7 @@ export interface ReflectDeps {
   recall(request: RecallRequest): Promise<RecallResult>;
   embed(texts: string[]): Promise<number[][]>;
   /** The ledger (engine.tally) as this viewer, asked on the question's date: its working, or "" when nothing counts. */
-  count?(question: string, asOf: Date): Promise<string>;
+  count?(question: string, asOf: Date, knownAt: Date | null): Promise<string>;
   cfg: MemoryConfig;
   bank: { mission: string | null; disposition: Disposition | null };
   now?: () => Date;
@@ -245,7 +252,9 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
   }
 
   const { cfg } = deps;
-  const now = request.asOf !== undefined ? new Date(request.asOf) : (deps.now ?? (() => new Date()))();
+  const knownAt = request.knownAt !== undefined ? new Date(request.knownAt) : null;
+  if (knownAt && Number.isNaN(knownAt.getTime())) throw invalidInput("known_at is not a valid date");
+  const now = request.asOf !== undefined ? new Date(request.asOf) : (knownAt ?? (deps.now ?? (() => new Date()))());
   if (Number.isNaN(now.getTime())) throw invalidInput("as_of is not a valid date");
   const documentMode = request.answerAsDocument === true;
   const usage: Usage = { inputTokens: 0, outputTokens: 0 };
@@ -268,6 +277,9 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const disposition = normaliseDisposition(deps.bank.disposition);
     const outputLanguage = answerLanguage(request.language) ?? (cfg.llmOutputLanguage.trim() || null);
     const excluded = new Set(request.excludeMentalModelIds ?? []);
+    // A page is rewritten in place on refresh: one refreshed after the moment asked about may
+    // say what was not known then. One refreshed before it holds only what was.
+    if (knownAt) for (const id of await pagesRefreshedAfter(deps.pool, deps.scope, deps.viewer, knownAt)) excluded.add(id);
     const offered = await offeredTools({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, excludedMentalModels: excluded }, { observations: cfg.enableObservations, ledger: deps.count !== undefined });
     if (request.excludeMentalModels) {
       offered.delete("search_mental_models");
@@ -320,8 +332,14 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         recall: (req) => deps.recall({ ...req, queryTimestamp: now.toISOString() }),
         embed: deps.embed,
         asOf: now,
-        ...(deps.count ? { count: (q: string) => deps.count!(q, now) } : {}),
-        filters: { ...filter, types: request.types, createdAfter: request.createdAfter, createdBefore: request.createdBefore },
+        ...(deps.count ? { count: (q: string) => deps.count!(q, now, knownAt) } : {}),
+        filters: {
+          ...filter,
+          types: request.types,
+          createdAfter: request.createdAfter,
+          createdBefore: request.createdBefore,
+          ...(knownAt ? { knownAt } : {}),
+        },
         defaults: { ...TOOL_DEFAULTS, ...request.toolDefaults },
         tokenCeiling: () => Math.max(1000, Math.min(16_000, cfg.reflectMaxContextTokens - used())),
         excludedMentalModels: excluded,

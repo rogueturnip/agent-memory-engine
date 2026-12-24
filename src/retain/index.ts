@@ -355,7 +355,9 @@ async function retainDocument(
       `INSERT INTO memory.memory_banks (tenant_id, bank_id) VALUES ($1, $2) ON CONFLICT (tenant_id, bank_id) DO NOTHING`,
       [scope.tenantId, scope.bankId],
     );
-    await replaceDocument(tx, scope, deps.chain, documentId);
+    // A version sent again was said when its own items were: the earliest of their dates.
+    const said = parts.map((p) => p.item.eventDate?.getTime()).filter((t): t is number => t !== undefined).sort((a, b) => a - b)[0];
+    await replaceDocument(tx, scope, deps.chain, documentId, said === undefined ? null : new Date(said));
     await tx.query(
       `INSERT INTO memory.memory_documents (tenant_id, bank_id, id, original_text, content_hash, retain_params, metadata, tags, visibility, audience, owner_user_id, origin)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
@@ -477,7 +479,7 @@ async function retainDocument(
  * outlive the evidence it summarised), and its other sources are marked unconsolidated so the
  * next consolidation rebuilds what still holds. The old chunks go; the history keeps its words.
  */
-async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documentId: string): Promise<void> {
+async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documentId: string, saidAt: Date | null): Promise<void> {
   const { rows } = await tx.query<{ id: string }>(
     `SELECT id FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3 AND fact_type <> 'observation' FOR UPDATE`,
     [scope.tenantId, scope.bankId, documentId],
@@ -487,7 +489,7 @@ async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documen
   if (rows.length) {
     const ids = rows.map((r) => r.id);
     await retireObservationsCiting(tx, scope, ids);
-    await supersede(tx, scope, chain, ids, { kind: "revised", documentId });
+    await supersede(tx, scope, chain, ids, { kind: "revised", documentId, saidAt });
   }
   await tx.query(`DELETE FROM memory.memory_chunks WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3`, [scope.tenantId, scope.bankId, documentId]);
 }

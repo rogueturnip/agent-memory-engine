@@ -30,6 +30,7 @@ its entities through a unit/entity junction.
 | `tag_groups` | recursive boolean tree | Compound tag filter (§14). |
 | `min_scores` | `{semantic?, keyword?, reranker?, final?}` | Floors (§10). |
 | `temporal_window` | `{start, end}` | Replaces date extraction from the query (§4). |
+| `known_at` | ISO string, optional | Memory as it stood then (`spec/data-model.md` §3.2, "As known at a moment"), on every arm: facts said by then and not yet superseded, observations whose every source stood then. History is read and no status is shown. It anchors relative dates unless `query_timestamp` is given. Refused with `include.history`. |
 | `prefer_observations` | bool or null | null means use the bank default (§11). |
 | `trace` | bool | Debug payload only. |
 
