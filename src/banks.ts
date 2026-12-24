@@ -110,12 +110,12 @@ export async function updateBank(tx: Tx, scope: MemoryScope, patch: BankPatch): 
 
 /**
  * Tables keyed by bank with no foreign key to cascade through. Observation
- * history and the curation archive hold memory TEXT, so leaving them behind
- * would keep a deleted bank's content around.
+ * history holds memory TEXT, so leaving it behind would keep a deleted bank's
+ * content around.
  */
-const UNCASCADED = ["memory_observation_history", "memory_units_invalidated", "memory_graph_maintenance", "memory_entity_maintenance"] as const;
+const UNCASCADED = ["memory_observation_history", "memory_graph_maintenance", "memory_entity_maintenance"] as const;
 
-/** Delete the bank and everything in it. */
+/** Delete the bank and everything in it. Run it in a forgetting transaction (`withScope`'s `forget: "bank"`): it deletes facts. */
 export async function deleteBank(tx: Tx, scope: MemoryScope): Promise<boolean> {
   for (const table of UNCASCADED) {
     await tx.query(`DELETE FROM memory.${table} WHERE tenant_id = $1 AND bank_id = $2`, [scope.tenantId, scope.bankId]);

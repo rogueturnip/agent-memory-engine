@@ -86,6 +86,16 @@ export async function createTestDatabase(opts: { dimensions?: number; dataDir?: 
     async superuser<R>(text: string, params?: readonly unknown[]) {
       return (await superPool.query(text, params ? [...params] : undefined)).rows as R[];
     },
+    async fixture<R>(text: string, params?: readonly unknown[]) {
+      const client = await superPool.connect();
+      try {
+        await client.query("SET session_replication_role = replica");
+        return (await client.query(text, params ? [...params] : undefined)).rows as R[];
+      } finally {
+        await client.query("RESET session_replication_role").catch(() => undefined);
+        client.release();
+      }
+    },
     async appLoginRaw<R>(text: string, params?: readonly unknown[]) {
       return (await appPool.query(text, params ? [...params] : undefined)).rows as R[];
     },

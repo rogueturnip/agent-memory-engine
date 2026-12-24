@@ -11,7 +11,7 @@ import { retireObservationsCiting } from "./consolidation/cascade";
  * that quoted Gmail or Google Calendar expire after 30 days and go when the
  * Google connection is disconnected (Google Workspace AI Tools Addendum). A
  * document's facts hang off it (`document_id`), so deleting the document
- * takes its facts, chunks, links, entity mentions and curation archive with
+ * takes its facts (history included), chunks, links and entity mentions with
  * it. What does not hang off it is handled here, in the same transaction:
  *
  * - **Observations** cite facts by id (`source_memory_ids`), not by document.
@@ -78,19 +78,18 @@ export async function forgetDocuments(pool: SqlPool, scope: MemoryScope, documen
       : { rows: [] };
     const retired = await retireObservationsCiting(tx, scope, unitIds);
 
-    // Facts, chunks, links, mentions and the curation archive cascade from the document.
+    // Facts (current and history), chunks, links and mentions cascade from the document.
     const docs = await tx.query(`DELETE FROM memory.memory_documents WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::text[]) RETURNING id`, base);
     if (unitIds.length) {
       await tx.query(`DELETE FROM memory.memory_graph_maintenance WHERE tenant_id = $1 AND bank_id = $2 AND unit_id = ANY ($3::uuid[])`, [scope.tenantId, scope.bankId, unitIds]);
     }
 
-    // Names nothing else mentions any more (an archived fact still holding one keeps it, so it can be restored).
+    // Names nothing else mentions any more (a fact kept as history still mentions its names).
     const entities = named.length
       ? await tx.query(
           `DELETE FROM memory.memory_entities e
             WHERE e.tenant_id = $1 AND e.bank_id = $2 AND e.id = ANY ($3::uuid[])
               AND NOT EXISTS (SELECT 1 FROM memory.memory_unit_entities ue WHERE ue.tenant_id = e.tenant_id AND ue.bank_id = e.bank_id AND ue.entity_id = e.id)
-              AND NOT EXISTS (SELECT 1 FROM memory.memory_units_invalidated ui WHERE ui.tenant_id = e.tenant_id AND ui.bank_id = e.bank_id AND e.id = ANY (ui.entity_ids))
             RETURNING e.id`,
           [scope.tenantId, scope.bankId, named.map((n) => n.entity_id)],
         )
@@ -104,5 +103,5 @@ export async function forgetDocuments(pool: SqlPool, scope: MemoryScope, documen
       queuedRetainsErased: erased.rows.length,
       inFlight: Number(running.rows[0]?.n ?? 0),
     };
-  });
+  }, { forget: "document" });
 }

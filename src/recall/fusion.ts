@@ -107,6 +107,9 @@ export function trimPool(cands: readonly Candidate[], cap: number): Candidate[] 
 
 // ── §9.3 reranking and the combined score ──────────────────────────────────
 
+/** A fact is current (`active`), or history: superseded or retracted by something said later (issue #7). */
+export type FactStatus = "active" | "superseded" | "retracted";
+
 export interface UnitPayload {
   id: string;
   factType: FactType;
@@ -121,6 +124,8 @@ export interface UnitPayload {
   metadata: Record<string, unknown>;
   proofCount: number | null;
   sourceMemoryIds: string[];
+  /** `active` (also when absent), or history a recall asked for (`include.history`). */
+  status?: FactStatus;
 }
 
 const MONTHS = [

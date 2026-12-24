@@ -19,6 +19,11 @@ export interface TestDatabase {
   pool: SqlPool;
   /** Run SQL as the superuser, bypassing everything — for test setup and assertions only. */
   superuser<R = Record<string, unknown>>(text: string, params?: readonly unknown[]): Promise<R[]>;
+  /**
+   * Run SQL as the superuser with triggers off, as a data seed would — for test setup that must
+   * shape a stored fact (date it, retype it), which the append-only trigger otherwise refuses.
+   */
+  fixture<R = Record<string, unknown>>(text: string, params?: readonly unknown[]): Promise<R[]>;
   /** Run SQL as the app login role WITHOUT the engine's role switch (to prove the switch matters). */
   appLoginRaw<R = Record<string, unknown>>(text: string, params?: readonly unknown[]): Promise<R[]>;
   close(): Promise<void>;
@@ -89,8 +94,23 @@ export async function createTestDatabase(opts: { dimensions?: number; dataDir?: 
     async superuser<R>(text: string, params?: readonly unknown[]) {
       const release = await lock();
       try {
+        // PGlite's RESET SESSION AUTHORIZATION can leave the app login role in place once the
+        // pool has used the session, so the superuser is named outright.
+        await db.exec("SET SESSION AUTHORIZATION postgres");
         return await run<R>(text, params);
       } finally {
+        release();
+      }
+    },
+    async fixture<R>(text: string, params?: readonly unknown[]) {
+      const release = await lock();
+      try {
+        // The session is the superuser's again (a released client may still be ending its role switch).
+        await db.exec("SET SESSION AUTHORIZATION postgres");
+        await db.exec("SET session_replication_role = replica");
+        return await run<R>(text, params);
+      } finally {
+        await db.exec("RESET session_replication_role");
         release();
       }
     },

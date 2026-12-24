@@ -32,6 +32,8 @@ export interface PersonMemoryExport {
     createdAt: string;
     /** The countable thing the fact records, as stored (`src/tally`); null when none. */
     tally: Tally | null;
+    /** `active`, or `superseded` / `retracted` when something said later replaced or withdrew it. */
+    status: "active" | "superseded" | "retracted";
   }[];
 }
 
@@ -68,8 +70,9 @@ export async function exportPerson(pool: SqlPool, userId: string): Promise<Perso
         mentioned_at: Date | string | null;
         created_at: Date | string;
         tally: Tally | null;
+        status: "active" | "superseded" | "retracted";
       }>(
-        `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, created_at, tally FROM memory.memory_units
+        `SELECT id, text, fact_type, occurred_start, occurred_end, mentioned_at, created_at, tally, status FROM memory.memory_units
           WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3
           ORDER BY created_at`,
         [scope.tenantId, scope.bankId, userId],
@@ -83,8 +86,9 @@ export async function exportPerson(pool: SqlPool, userId: string): Promise<Perso
         mentionedAt: iso(r.mentioned_at),
         createdAt: iso(r.created_at)!,
         tally: r.tally ?? null,
+        status: r.status,
       }));
-    });
+    }, { history: true });
     out.push({ ...scope, facts });
   }
   return out;
@@ -109,13 +113,13 @@ export async function forgetPerson(pool: SqlPool, userId: string): Promise<Forge
         base,
       );
       result.documents += docs.rows.length;
-      for (const table of ["memory_units_invalidated", "memory_observation_history", "memory_mental_models", "memory_knowledge_nodes", "memory_directives"]) {
+      for (const table of ["memory_supersessions", "memory_observation_history", "memory_mental_models", "memory_knowledge_nodes", "memory_directives"]) {
         await tx.query(
           `DELETE FROM memory.${table} WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3`,
           base,
         );
       }
-    });
+    }, { forget: "person" });
   }
   // Queued retains still carrying their words, in ANY tenant (a queued item
   // may not have produced a private row yet). Erased, then cancelled.

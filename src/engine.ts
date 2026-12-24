@@ -37,7 +37,7 @@ import {
   type TreePage,
 } from "./mental-models/pages";
 import type { TagFilter } from "./recall/types";
-import { auditLog, editFact, invalidateFact, listArchived, listFacts, revertFact, type ArchivedFact, type CuratedFact, type Curator, type EditInput, type ListOptions } from "./curation";
+import { auditLog, correctFact, listFacts, retractFact, type CuratedFact, type Curator, type ListOptions } from "./curation";
 import { applyManifest, exportManifest, validateManifest, type ApplyResult, type Manifest } from "./mental-models/templates";
 import { exportBank, importBank, type ImportResult, type MemoryArchive } from "./transfer";
 import { createDirective, deleteDirective, listDirectives, updateDirective, type Directive, type DirectiveInput } from "./reflect/directives";
@@ -45,6 +45,7 @@ import { withDiscovery, withScope, type SqlPool } from "./db";
 import { exportPerson, forgetPerson, type ForgetResult, type PersonMemoryExport } from "./people";
 import { forgetDocuments, type ForgetDocumentsResult } from "./documents";
 import { notFound } from "./errors";
+import { uuidv7 } from "./ids";
 import { OperationsQueue, type JobTransport, type Operation, type OperationHandler, type QueueLogger, type RunResult } from "./operations";
 import { SYSTEM, assertScope, assertViewer, type MemoryScope } from "./scope";
 import { tally, type TallyRequest, type TallyResult } from "./tally";
@@ -233,17 +234,20 @@ export interface MemoryEngine {
     export(scope: MemoryScope, actor: Actor): Promise<ExportFile[]>;
   };
   /**
-   * Curation: a person fixes what memory holds without SQL (M6). Every change
-   * is audited, and a change to a fact flows into everything derived from it.
-   * `curator.by` names the person when they act as the system (a platform
-   * admin reaching someone's private memory to fix it).
+   * Curation: a person sees what memory holds and corrects it without SQL,
+   * only by saying so (issue #7). A fact is never edited: a correction is
+   * stored as something said and supersedes it; a retraction retracts it; the
+   * old fact stays as history. Every change is audited, and flows into
+   * everything derived from the fact. `curator.by` names the person when they
+   * act as the system (a platform admin reaching someone's private memory).
    */
   curation: {
+    /** Current facts, newest first. */
     list(scope: MemoryScope, actor: Actor, opts?: ListOptions): Promise<{ items: CuratedFact[]; nextCursor: string | null }>;
-    edit(scope: MemoryScope, curator: Curator, id: string, input: EditInput): Promise<{ fact: CuratedFact; retiredObservations: number }>;
-    invalidate(scope: MemoryScope, curator: Curator, id: string, reason?: string | null): Promise<{ archived: boolean; retiredObservations: number }>;
-    revert(scope: MemoryScope, curator: Curator, id: string): Promise<CuratedFact>;
-    archive(scope: MemoryScope, actor: Actor, opts?: { limit?: number }): Promise<ArchivedFact[]>;
+    /** Say what is true instead: `statement` is retained like a conversation turn, at the fact's visibility, and its facts supersede it. */
+    correct(scope: MemoryScope, curator: Curator, id: string, statement: string): Promise<{ superseded: string; factIds: string[]; retiredObservations: number }>;
+    /** Withdraw a fact ("forget I said that"), in the curator's words. It stays as history; forgetting it outright is `people.forget` or `documents.forget`. */
+    retract(scope: MemoryScope, curator: Curator, id: string, statement: string): Promise<{ retracted: string; retiredObservations: number }>;
     audit(scope: MemoryScope, reader: Actor, opts?: { limit?: number }): ReturnType<typeof auditLog>;
   };
   /**
@@ -654,22 +658,21 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     },
     curation: {
       list: (scope, actor, listOpts) => listFacts(opts.pool, assertScope(scope), actor, listOpts),
-      async edit(scope, curator, id, input) {
-        const out = await editFact(opts.pool, assertScope(scope), curator, opts.embed, id, input);
-        await afterCuration(scope, out.fact.tags);
-        return out;
-      },
-      async invalidate(scope, curator, id, reason) {
-        const out = await invalidateFact(opts.pool, assertScope(scope), curator, id, reason);
+      async correct(scope, curator, id, statement) {
+        const out = await correctFact(opts.pool, assertScope(scope), curator, id, statement, async (visibility, words) => {
+          // Stored as a conversation turn is: extracted, dated now, at the old fact's visibility.
+          const documentId = `correction:${uuidv7()}`;
+          const said = await retainNow(scope, curator.actor, { items: [{ content: words, visibility, eventDate: new Date(), context: "a correction", documentId }] });
+          return { factIds: said.items[0]?.factIds ?? [], documentId };
+        });
         await afterCuration(scope, []);
         return out;
       },
-      async revert(scope, curator, id) {
-        const fact = await revertFact(opts.pool, assertScope(scope), curator, opts.embed, id);
-        await afterCuration(scope, fact.tags);
-        return fact;
+      async retract(scope, curator, id, statement) {
+        const out = await retractFact(opts.pool, assertScope(scope), curator, id, statement);
+        await afterCuration(scope, []);
+        return out;
       },
-      archive: (scope, actor, archiveOpts) => listArchived(opts.pool, assertScope(scope), actor, archiveOpts),
       audit: (scope, reader, auditOpts) => auditLog(opts.pool, assertScope(scope), reader, auditOpts),
     },
     transfer: {
@@ -724,7 +727,8 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
       ensure: (scope, init) => system(scope, (tx) => ensureBank(tx, scope, init)),
       get: (scope) => system(scope, (tx) => getBank(tx, scope)),
       update: (scope, patch) => system(scope, (tx) => updateBank(tx, scope, patch)),
-      delete: (scope) => system(scope, (tx) => deleteBank(tx, scope)),
+      // Deleting a bank forgets everything in it, history included.
+      delete: (scope) => withScope(opts.pool, scope, SYSTEM, (tx) => deleteBank(tx, scope), { forget: "bank" }),
     },
     tenants: {
       // Tenant config is not bank-scoped; the bank id only satisfies the scope shape.

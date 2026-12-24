@@ -48,6 +48,11 @@ export interface RecallRequest extends TagFilter {
     chunks?: { maxTokens?: number } | null;
     /** Off by default. `maxTokensPerObservation: -1` = one shared budget. */
     sourceFacts?: { maxTokens?: number; maxTokensPerObservation?: number } | null;
+    /**
+     * Off by default: only what is current. On, facts that something said later superseded or
+     * retracted come back too, each marked with its `status`: what the person used to say.
+     */
+    history?: boolean;
   };
   minScores?: { semantic?: number; keyword?: number; reranker?: number; final?: number };
   /** Replaces date extraction from the query (§4). */
@@ -113,6 +118,8 @@ export interface RecallFact {
   proofCount?: number;
   /** Present when source facts were included. */
   sourceFactIds?: string[];
+  /** Only with `include.history`, on a fact that is no longer current: `superseded` or `retracted`. */
+  status?: "superseded" | "retracted";
   scores: RecallScores;
 }
 

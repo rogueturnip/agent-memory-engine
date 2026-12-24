@@ -8,8 +8,9 @@ import { renderDocumentOrigin } from "./document-origin";
 import { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 import { renderPersonRights } from "./person-rights";
 import { renderTally } from "./tally";
+import { renderAppendOnlyFacts } from "./append-only-facts";
 
-export { renderBaseline, ALL_TABLES, TENANT_TABLES, VISIBLE_TABLES, type BaselineOptions } from "./baseline";
+export { renderBaseline, ALL_TABLES, TENANT_TABLES, VISIBLE_TABLES, ADDED_VISIBLE_TABLES, type BaselineOptions } from "./baseline";
 export { renderAdminOverview } from "./admin-overview";
 export { renderPersonRights } from "./person-rights";
 export { renderConsolidation } from "./consolidation";
@@ -19,6 +20,7 @@ export { renderMillisecondTimestamps } from "./millisecond-timestamps";
 export { renderDocumentOrigin } from "./document-origin";
 export { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 export { renderTally } from "./tally";
+export { renderAppendOnlyFacts } from "./append-only-facts";
 
 /**
  * Every schema change, in order. A host applies each one exactly once through
@@ -37,6 +39,7 @@ export const MIGRATIONS: readonly { id: string; render(opts: BaselineOptions): s
   { id: "0008_document_origin", render: () => renderDocumentOrigin() },
   { id: "0009_temporal_neighbour_index", render: () => renderTemporalNeighbourIndex() },
   { id: "0010_tally", render: () => renderTally() },
+  { id: "0011_append_only_facts", render: () => renderAppendOnlyFacts() },
 ];
 
 /** All migrations in order, as one script — what an empty database needs. */
