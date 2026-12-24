@@ -317,7 +317,16 @@ One chain per bank. Tenant isolation only: an entry holds an id and hashes, neve
 or a keyed chain that drops back to plain hashes), `changed` (content, status, or a forgotten
 fact back again), `missing` (recorded, gone, no tombstone), `unchained` (no entry, sealed bank),
 `unsealed`, `forgotten` (with dates), `needsKey`, and `head`. `ok` is true only for a sealed
-bank with none of these. Limit: without a key, someone who rewrites the whole chain from some
+bank with none of these.
+
+**Archives (version 2)** carry the chain and the source bank's `integrity`. Import and clone
+replay it over the archive's own fact rows (the source scope put back, timestamps normalised to
+UTC text) with the same function `verify` uses, before the embedder runs or any row is written.
+Any mismatch refuses the archive. A version 1 archive, or one from an unsealed bank, needs
+`allowUnverified`, recorded in the audit; nothing overrides a mismatch. Facts are still embedded
+after insert (`UPDATE embedding`): the vector is bookkeeping, outside the hash and writable.
+
+Limit: without a key, someone who rewrites the whole chain from some
 entry on makes it consistent again; keep `head` outside the database, or use a key.
 
 ### 3.3 `memory_entities`  (PORT)

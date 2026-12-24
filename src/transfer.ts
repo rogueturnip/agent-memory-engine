@@ -1,5 +1,5 @@
 import { uuidv7 } from "./ids";
-import { chainInserted, type Chain } from "./integrity";
+import { chainInserted, readChain, verifyRows, type Chain, type ChainEntry } from "./integrity";
 import type { SqlPool, Tx } from "./db";
 import { withScope } from "./db";
 import { conflict, invalidInput, notFound } from "./errors";
@@ -22,12 +22,16 @@ import { writeAuditRow } from "./curation";
  * Facts kept as history (superseded or retracted, issue #7) travel with the
  * links that say why, so the target holds the same history as the source.
  *
+ * The archive carries the source bank's hash chain (version 2), and import replays it before
+ * writing anything: an archive edited after export (a fact's words, its status, a fact added or
+ * taken out) is refused whole. The target bank then starts a chain of its own.
+ *
  * Not carried: the operations queue, the audit log and the maintenance queues
  * (they describe work in the source, not memory).
  */
 
 const ARCHIVE_FORMAT = "agent-memory-archive";
-const ARCHIVE_VERSION = 1;
+const ARCHIVE_VERSION = 2;
 
 /** Parent tables first: import inserts in this order. */
 export const ARCHIVE_TABLES = [
@@ -59,14 +63,18 @@ export interface MemoryArchive {
   source: MemoryScope;
   bank: { name: string | null; mission: string | null; disposition: unknown; config: unknown };
   tables: Partial<Record<ArchiveTable, Record<string, unknown>[]>>;
+  /** The source bank's hash chain (version 2). */
+  chain?: ChainEntry[];
+  /** Whether the source bank was sealed: every fact it held was in its chain. */
+  integrity?: "sealed" | "unsealed";
 }
 
 export async function exportBank(pool: SqlPool, scope: MemoryScope): Promise<MemoryArchive> {
   assertScope(scope);
   return withScope(pool, scope, SYSTEM, async (tx) => {
     const bank = (
-      await tx.query<{ name: string | null; mission: string | null; disposition: unknown; config: unknown }>(
-        `SELECT name, mission, disposition, config FROM memory.memory_banks WHERE tenant_id = $1 AND bank_id = $2`,
+      await tx.query<{ name: string | null; mission: string | null; disposition: unknown; config: unknown; integrity: "sealed" | "unsealed" }>(
+        `SELECT name, mission, disposition, config, integrity FROM memory.memory_banks WHERE tenant_id = $1 AND bank_id = $2`,
         [scope.tenantId, scope.bankId],
       )
     ).rows[0];
@@ -80,7 +88,8 @@ export async function exportBank(pool: SqlPool, scope: MemoryScope): Promise<Mem
       );
       tables[t] = rows.map((r) => r.row);
     }
-    return { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: new Date().toISOString(), source: scope, bank, tables };
+    const { integrity, ...about } = bank;
+    return { format: ARCHIVE_FORMAT, version: ARCHIVE_VERSION, exportedAt: new Date().toISOString(), source: scope, bank: about, tables, chain: await readChain(tx, scope), integrity };
   }, { history: true });
 }
 
@@ -127,6 +136,8 @@ function validate(archive: unknown): MemoryArchive {
   if (!a || typeof a !== "object" || a.format !== ARCHIVE_FORMAT) throw invalidInput("not a memory archive");
   if (typeof a.version !== "number" || a.version < 1 || a.version > ARCHIVE_VERSION) throw invalidInput(`unsupported archive version ${String(a.version)}`);
   if (!a.tables || typeof a.tables !== "object") throw invalidInput("the archive has no tables");
+  if (a.chain !== undefined && !Array.isArray(a.chain)) throw invalidInput("the archive's chain must be a list");
+  if (a.version >= 2 && !Array.isArray(a.chain)) throw invalidInput("a version 2 archive carries its chain");
   const legacy = a.tables as Record<string, unknown>;
   if (legacy["memory_units_invalidated"] !== undefined && !Array.isArray(legacy["memory_units_invalidated"])) throw invalidInput('table "memory_units_invalidated" must be a list');
   for (const k of Object.keys(a.tables)) if (!(ARCHIVE_TABLES as readonly string[]).includes(k) && k !== "memory_units_invalidated") throw invalidInput(`unknown table "${k}" in the archive`);
@@ -167,6 +178,45 @@ async function insertRows(tx: Tx, scope: MemoryScope, table: ArchiveTable, rows:
 export interface ImportResult {
   rows: Record<string, number>;
   reembedded: { units: number; pages: number };
+  /** The archive's chain was replayed and every fact matched it. False only with `allowUnverified`. */
+  verified: boolean;
+}
+
+export interface ImportOptions {
+  by?: string | null;
+  /**
+   * Import an archive that carries nothing to check it by: one exported before 0.3.0, or from a
+   * bank not sealed yet. Written to the audit. Never lets through an archive that fails its check.
+   */
+  allowUnverified?: boolean;
+}
+
+/**
+ * Replay the archive's chain against its facts before anything is written. A mismatch refuses
+ * the archive whole; an archive with nothing to check needs `allowUnverified`.
+ */
+function checkArchive(a: MemoryArchive, chain: Chain, allowUnverified: boolean): boolean {
+  if (a.version < 2 || !a.chain) {
+    if (allowUnverified) return false;
+    throw invalidInput("this archive was exported before 0.3.0 and carries no hash chain to check it by: pass allowUnverified: true to import it unchecked");
+  }
+  const facts = ((a.tables.memory_units ?? []) as Record<string, unknown>[])
+    .filter((u) => u["fact_type"] !== "observation")
+    .map((u) => ({ ...u, tenant_id: a.source.tenantId, bank_id: a.source.bankId }));
+  const r = verifyRows(chain, a.chain, facts, a.integrity !== "unsealed");
+  const wrong = [
+    r.broken !== null ? `the chain is broken at entry ${r.broken}` : null,
+    r.changed.length ? `${r.changed.length} fact(s) differ from the chain` : null,
+    r.missing.length ? `${r.missing.length} fact(s) the chain records are missing` : null,
+    r.unchained.length ? `${r.unchained.length} fact(s) are not in the chain` : null,
+    r.needsKey ? "the chain is keyed and this engine has no integrity key" : null,
+  ].filter((x): x is string => x !== null);
+  if (wrong.length) throw invalidInput(`the archive does not verify: ${wrong.join("; ")}. A chain keyed under a different integrity key reads as broken.`);
+  if (!r.sealed) {
+    if (allowUnverified) return false;
+    throw invalidInput("this archive comes from a bank that was not sealed, so some facts have nothing to check them by: seal the source bank and export again, or pass allowUnverified: true");
+  }
+  return true;
 }
 
 /**
@@ -179,10 +229,12 @@ export async function importBank(
   embed: (texts: string[]) => Promise<number[][]>,
   archive: unknown,
   chain: Chain,
-  opts: { by?: string | null } = {},
+  opts: ImportOptions = {},
 ): Promise<ImportResult> {
   assertScope(scope);
   const a = validate(archive);
+  // Before anything else, the embedder included: an archive that fails its check costs nothing.
+  const verified = checkArchive(a, chain, opts.allowUnverified === true);
   const units = (a.tables.memory_units ?? []) as Record<string, unknown>[];
   const pages = (a.tables.memory_mental_models ?? []) as Record<string, unknown>[];
 
@@ -235,9 +287,9 @@ export async function importBank(
       action: "memory.import",
       actorUserId: opts.by ?? null,
       visibility: { level: "tenant" },
-      request: { source: a.source, exportedAt: a.exportedAt },
-      response: { rows: counts },
+      request: { source: a.source, exportedAt: a.exportedAt, ...(verified ? {} : { allowUnverified: true }) },
+      response: { rows: counts, verified },
     });
-    return { rows: counts, reembedded: { units: units.length, pages: pages.length } };
+    return { rows: counts, reembedded: { units: units.length, pages: pages.length }, verified };
   }, { history: true });
 }
