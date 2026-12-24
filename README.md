@@ -681,6 +681,17 @@ told me in May…" for a conversation. Two skills set this, `memory-answering` a
   `idsInAnswer: true` on a request, or `reflectIdsInAnswer: true` on a bank, to keep them for a UI
   that renders citations.
 
+### Counting
+
+"How many…" questions are answered from a ledger, not from prose. Each countable thing is
+stored as data when it is said, the model picks which rows the question means, and code does
+the counting and the adding. Things a person has are kept like an account. "I have 37 coins"
+is a balance on the day it was said, "I added a quarter" is +1 after it, and "I sold two" is
+−2. A total said again replaces the earlier one. So "how many coins do I have" is 36, and "how
+many did I have in June" is counted from the rows up to the end of June. Reflect uses it
+through its `count` tool; call `engine.tally(scope, viewer, { question })` to get the rows and
+the working yourself.
+
 Pass `entities` to link facts to people or things you already know. For a person with an id in
 your system, pass their exact identity with `resolveEntities: false`, so the graph ties "what we
 talked about" to that person.
