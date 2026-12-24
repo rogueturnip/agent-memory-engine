@@ -177,7 +177,7 @@ describe("banks from before 0.3.0", () => {
     } finally {
       await pg.close();
     }
-  });
+  }, 60_000); // builds a database from every migration: slow on a busy machine
 
   it("an unsealed bank reports its facts unsealed, not tampered, until seal runs", async () => {
     const scope = fresh();

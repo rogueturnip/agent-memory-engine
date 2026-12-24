@@ -141,7 +141,7 @@ describe("retain", () => {
     await retain(v1.deps, scope, SYSTEM, { items: [{ content: "v1", documentId: "budget" }] });
     const v2 = deps(() => facts({ what: "Dues are $220 a month", fact_type: "world", entities: [] }));
     await retain(v2.deps, scope, SYSTEM, { items: [{ content: "v2", documentId: "budget" }] });
-    const units = await rows<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY created_at`, [scope.tenantId, scope.bankId]);
+    const units = await rows<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY id`, [scope.tenantId, scope.bankId]);
     expect(units).toEqual([
       { text: "Dues are $200 a month", status: "superseded" },
       { text: "Dues are $220 a month", status: "active" },
