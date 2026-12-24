@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createChain } from "../../integrity";
 import { SKILL_RULES } from "../../engine";
 import { memoryDate } from "../../recall/render";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../scope";
@@ -20,7 +21,7 @@ const facts = (...list: object[]) => JSON.stringify({ facts: list });
 
 function deps(reply: Parameters<typeof scriptedAgent>[0], extra: Partial<RetainDeps> = {}) {
   const { agent, calls } = scriptedAgent(reply);
-  return { deps: { pool: db.pool, extractor: agent, embed, skills, chunkSize: 3000, ...extra } satisfies RetainDeps, calls };
+  return { deps: { pool: db.pool, extractor: agent, embed, skills, chunkSize: 3000, chain: createChain(), ...extra } satisfies RetainDeps, calls };
 }
 
 async function rows<R>(sql: string, params: unknown[] = []) {
