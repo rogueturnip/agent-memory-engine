@@ -31,9 +31,18 @@ async function remember(scope: MemoryScope, texts: string[], visibility: Visibil
   return out.items.flatMap((i) => i.factIds);
 }
 
+/** The closing call: the final answer, written as plain text with no tools. */
+const isClosing = (call: ScriptedCall) => call.tools.length === 0 && call.user.join("\n").includes("## Now write the final answer");
+/** The closing's reply: the answer, then its verdict on whether memory held it. */
+const answerText = (answer: string, found = true) => `${answer}\nANSWER FOUND: ${found ? "yes" : "no"}`;
+
 /** A well-behaved model: do what it is told, then say it is ready, then answer citing what it saw. */
 const obedient = (answer: string) => (call: ScriptedCall): ScriptedReply => {
-  if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer, memory_ids: [...new Set([...call.user.join("\n").matchAll(/"(f\d+)"|\[(f\d+)\]/g)].map((m) => (m[1] ?? m[2])!))] } }] };
+  if (isClosing(call)) {
+    const found = /<memories>([\s\S]*)<\/memories>/.exec(call.user.join("\n"))?.[1] ?? "";
+    const seenIds = [...new Set([...found.matchAll(/"(f\d+)"|\[(f\d+)\]/g)].map((m) => (m[1] ?? m[2])!))];
+    return answerText(`${answer} ${seenIds.map((a) => `[${a}]`).join(" ")}`.trim());
+  }
   if (call.toolChoice === "required") return { toolCalls: [{ name: "answer_ready", args: { answer_found: true } }] };
   // Search with the question itself, as a real model would start.
   const question = /## Question\n(.*)/.exec(call.user.join("\n"))?.[1] ?? "memory";
@@ -57,12 +66,13 @@ beforeEach(() => {
 });
 
 describe("the loop", () => {
-  it("forces observations then recall, then closes with done; the answer cites only retrieved facts", async () => {
+  it("forces observations then recall, then closes in plain text; the answer cites only retrieved facts", async () => {
     const scope = fresh();
     const [fact] = await remember(scope, ["The resident's dog is called Biscuit."]);
     policy = obedient("The dog is called Biscuit.");
     const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
-    expect(model.calls.map((c) => c.toolChoice)).toEqual(["search_observations", "recall", "required", "done"]);
+    expect(model.calls.map((c) => c.toolChoice)).toEqual(["search_observations", "recall", "required", "auto"]);
+    expect(isClosing(model.calls.at(-1)!)).toBe(true);
     expect(out.text).toBe("The dog is called Biscuit.");
     expect(out.path).toBe("closing");
     expect(out.basedOn.world.map((u) => u.id)).toEqual([fact]);
@@ -111,7 +121,7 @@ describe("gates (§5)", () => {
     const scope = fresh();
     await remember(scope, ["Unit 4B filed a noise complaint in March."]);
     policy = (call) => {
-      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer: "Nothing about a parking permit is recorded.", answer_found: false } }] };
+      if (isClosing(call)) return answerText("Nothing about a parking permit is recorded.", false);
       return obedient("unused")(call);
     };
     const notThere = await engine.reflect(scope, resident, { query: "When does my parking permit expire?" });
@@ -160,21 +170,18 @@ describe("visibility and ids", () => {
     const scope = fresh();
     await remember(scope, ["The pool closes at 9pm."]);
     const invented = "01a00000-dead-7000-8000-000000000000";
-    policy = (call) =>
-      call.toolChoice === "done"
-        ? { toolCalls: [{ name: "done", args: { answer: `Closes at 9pm (see ${invented}).`, memory_ids: ["f1", "f99", invented] } }] }
-        : obedient("")(call);
+    policy = (call) => (isClosing(call) ? answerText(`Closes at 9pm [f1] (see ${invented}, f99).`) : obedient("")(call));
     // Ids kept in the text (idsInAnswer), so the scrub shows.
     const out = await engine.reflect(scope, resident, { query: "When does the pool close?", idsInAnswer: true });
-    expect(out.text).toBe("Closes at 9pm (see [unverified id]).");
     expect(out.basedOn.world.map((u) => u.text)).toEqual(["The pool closes at 9pm."]);
+    expect(out.text).toBe(`Closes at 9pm [${out.basedOn.world[0]!.id}] (see [unverified id], f99).`);
   });
 
   it("leaves ids out of the answer by default; the request or the bank can keep them; basedOn always has them", async () => {
     const scope = fresh();
     await remember(scope, ["The pool closes at 9pm."]);
     policy = (call) =>
-      call.toolChoice === "done" ? { toolCalls: [{ name: "done", args: { answer: "Closes at 9pm (memory f1).", memory_ids: ["f1"] } }] } : obedient("")(call);
+      isClosing(call) ? answerText("Closes at 9pm (memory f1).") : obedient("")(call);
     const plain = await engine.reflect(scope, resident, { query: "When does the pool close?" });
     expect(plain.text).toBe("Closes at 9pm.");
     const id = plain.basedOn.world[0]!.id;
@@ -190,7 +197,7 @@ describe("visibility and ids", () => {
     const prompts: string[] = [];
     policy = (call) => {
       prompts.push(call.user.join("\n"));
-      return call.toolChoice === "done" ? { toolCalls: [{ name: "done", args: { answer: "La piscine ferme à 21 h.", memory_ids: ["f1"] } }] } : obedient("")(call);
+      return isClosing(call) ? answerText("La piscine ferme à 21 h. [f1]") : obedient("")(call);
     };
     await engine.reflect(scope, resident, { query: "When does the pool close?", language: "French" });
     expect(prompts.at(-1)).toContain("Write the answer only in French.");
@@ -207,96 +214,77 @@ describe("visibility and ids", () => {
 });
 
 describe("directives (§13)", () => {
-  it("apply by visibility and tags, are restated at the end, and done must report compliance", async () => {
+  it("apply by visibility and tags, are restated at the end, and reach the call that writes the answer", async () => {
     const scope = fresh();
     await remember(scope, ["The treasurer is Ana Ruiz."]);
     await engine.directives.create(scope, { userId: "u-b", audiences: ["board"] }, { name: "no-names", content: "Never name residents." });
     await engine.directives.create(scope, { userId: "u-b", audiences: ["board"] }, { name: "board-tone", content: "Be formal.", visibility: { level: "audience", audience: "board" } });
     await engine.directives.create(scope, { userId: "u-b", audiences: ["board"] }, { name: "pool-only", content: "Mention the pool.", tags: ["pool"] });
-    let attempts = 0;
-    policy = (call) => {
-      if (call.toolChoice === "done") {
-        attempts++;
-        // First closing call forgets the compliance note.
-        return { toolCalls: [{ name: "done", args: attempts === 1 ? { answer: "The treasurer is a resident." } : { answer: "The treasurer is a resident.", directive_compliance: "1. no names used" } }] };
-      }
-      return obedient("")(call);
-    };
+    policy = (call) => (isClosing(call) ? answerText("The treasurer is a resident.") : obedient("")(call));
     const out = await engine.reflect(scope, resident, { query: "Who is the treasurer?" });
     expect(out.directivesApplied.map((d) => d.name)).toEqual(["no-names"]); // not the board's, not the tagged one
     const opening = model.calls[0]!.user.join("\n");
     expect(opening).toContain("Never name residents.");
     expect(opening).not.toContain("Be formal.");
     expect(opening.lastIndexOf("Never name residents.")).toBeGreaterThan(opening.indexOf("## Your role"));
-    expect(attempts).toBe(2);
-    expect(model.calls.at(-1)!.user.join("")).toContain("directive_compliance is required");
+    const closings = model.calls.filter(isClosing);
+    expect(closings).toHaveLength(1);
+    expect(closings[0]!.user.join("\n")).toContain("Never name residents.");
     expect(out.text).toBe("The treasurer is a resident.");
   });
 });
 
 describe("closing paths (§6)", () => {
-  it("a provider that will not call done gets a synthesis answer instead", async () => {
+  it("a closing that comes back empty is asked once more, then synthesis writes the answer", async () => {
     const scope = fresh();
     await remember(scope, ["Trash goes out on Tuesdays."]);
     policy = (call) => {
-      if (call.toolChoice === "done") return "Tuesdays, I believe.";
+      if (isClosing(call)) return "";
       if (call.tools.length === 0) return "Trash goes out on Tuesdays.";
       return obedient("")(call);
     };
     const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(model.calls.filter(isClosing)).toHaveLength(2);
+    expect(model.calls.filter(isClosing)[1]!.user.join("")).toContain("your reply was empty");
     expect(out.path).toBe("synthesis");
     expect(out.text).toBe("Trash goes out on Tuesdays.");
     // Nothing was cited, so based_on carries everything retrieved.
     expect(out.basedOn.world).toHaveLength(1);
   });
 
-  it("a done call whose arguments are not valid JSON is asked again with the error", async () => {
+  // The answer once went inside a `done` tool call's JSON arguments, and a small local model
+  // sometimes broke them (a stray brace, an unescaped quote): the provider refused the call and
+  // the answer cost a re-ask. Written as plain text, nothing in it can break.
+  it("the answer is plain text: braces and quotes in it are just text, with no re-ask", async () => {
     const scope = fresh();
     await remember(scope, ["Trash goes out on Tuesdays."]);
-    let attempts = 0;
-    policy = (call) => {
-      if (call.toolChoice === "done") {
-        attempts++;
-        // A local model's slip: the closing brace of the string is missing.
-        return { toolCalls: [attempts === 1 ? { name: "done", rawInput: '{"answer": "Tuesdays}' } : { name: "done", args: { answer: "Tuesdays." } }] };
-      }
-      return obedient("")(call);
-    };
+    policy = (call) => (isClosing(call) ? answerText('Tuesdays} — the sign says "bins out by 7".') : obedient("")(call));
     const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
-    expect(attempts).toBe(2);
-    expect(model.calls.at(-1)!.user.join("")).toMatch(/not valid JSON/);
+    expect(model.calls.filter(isClosing)).toHaveLength(1);
     expect(out.path).toBe("closing");
-    expect(out.text).toBe("Tuesdays.");
+    expect(out.text).toBe('Tuesdays} — the sign says "bins out by 7".');
   });
 
-  it("a provider that refuses the broken done call itself (Ollama) is treated the same way", async () => {
+  it("cites what the answer names; an answer naming nothing cites everything retrieved", async () => {
     const scope = fresh();
-    await remember(scope, ["Trash goes out on Tuesdays."]);
-    let attempts = 0;
-    policy = (call) => {
-      if (call.toolChoice === "done") {
-        // Both tries of the first attempt (the client retries once on its own), as a local model repeats a slip.
-        if (++attempts <= 2) throw new Error(`invalid arguments in call to tool "done": invalid character '}' looking for beginning of object key string`);
-        return { toolCalls: [{ name: "done", args: { answer: "Tuesdays." } }] };
-      }
-      return obedient("")(call);
-    };
-    const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
-    expect(attempts).toBe(3);
-    expect(out.text).toBe("Tuesdays.");
+    const [trash, recycling] = await remember(scope, ["Trash goes out on Tuesdays.", "Recycling goes out on Fridays."]);
+    policy = (call) => (isClosing(call) ? answerText(`Tuesdays [${call.user.join("\n").match(/\[(f\d+)\][^\n]*Trash/)![1]}].`) : obedient("")(call));
+    const cited = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(cited.text).toBe("Tuesdays.");
+    expect(cited.basedOn.world.map((u) => u.id)).toEqual([trash]);
+
+    policy = (call) => (isClosing(call) ? answerText("Tuesdays.") : obedient("")(call));
+    const uncited = await engine.reflect(scope, resident, { query: "When is trash day?" });
+    expect(uncited.basedOn.world.map((u) => u.id).sort()).toEqual([trash, recycling].sort());
   });
 
-  it("a done call that is never valid JSON falls back to a synthesis answer", async () => {
+  it("with no ANSWER FOUND line, the answer counts as found", async () => {
     const scope = fresh();
     await remember(scope, ["Trash goes out on Tuesdays."]);
-    policy = (call) => {
-      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", rawInput: '{"answer": "Tuesdays}' }] };
-      if (call.tools.length === 0) return "Trash goes out on Tuesdays.";
-      return obedient("")(call);
-    };
+    policy = (call) => (isClosing(call) ? "Tuesdays." : obedient("")(call));
     const out = await engine.reflect(scope, resident, { query: "When is trash day?" });
-    expect(out.path).toBe("synthesis");
-    expect(out.text).toBe("Trash goes out on Tuesdays.");
+    expect(out.text).toBe("Tuesdays.");
+    expect(out.abstained).toBe(false);
   });
 
   it("an empty synthesis is written once more before the run fails", async () => {
@@ -304,7 +292,7 @@ describe("closing paths (§6)", () => {
     await remember(scope, ["Trash goes out on Tuesdays."]);
     let written = 0;
     policy = (call) => {
-      if (call.toolChoice === "done") return "Tuesdays, I believe.";
+      if (isClosing(call)) return "";
       if (call.tools.length === 0) return ++written === 1 ? "" : "Trash goes out on Tuesdays.";
       return obedient("")(call);
     };
@@ -313,17 +301,22 @@ describe("closing paths (§6)", () => {
     expect(out.text).toBe("Trash goes out on Tuesdays.");
   });
 
-  it("document mode: a bare section array is wrapped; a document that fails twice fails the run", async () => {
+  it("document mode: sections come from the markdown headings; a page with no headings twice fails the run", async () => {
     const scope = fresh();
     await remember(scope, ["The clubhouse seats 40."]);
-    policy = (call) =>
-      call.toolChoice === "done" ? { toolCalls: [{ name: "done", args: { document: [{ heading: "## Clubhouse", blocks: ["Seats 40."] }] } }] } : obedient("")(call);
+    policy = (call) => (isClosing(call) ? answerText("## Clubhouse\n\nSeats 40.\n\n### Booking\n\nAsk the office.\nA week ahead.") : obedient("")(call));
     const ok = await engine.reflect(scope, resident, { query: "Clubhouse", answerAsDocument: true });
-    expect(ok.document).toEqual({ sections: [{ heading: "Clubhouse", level: 2, blocks: ["Seats 40."] }] });
-    expect(ok.text).toBe("## Clubhouse\n\nSeats 40.");
+    expect(ok.document).toEqual({
+      sections: [
+        { heading: "Clubhouse", level: 2, blocks: ["Seats 40."] },
+        { heading: "Booking", level: 3, blocks: ["Ask the office.\nA week ahead."] },
+      ],
+    });
+    expect(ok.text).toBe("## Clubhouse\n\nSeats 40.\n\n### Booking\n\nAsk the office.\nA week ahead.");
 
-    policy = (call) => (call.toolChoice === "done" ? { toolCalls: [{ name: "done", args: { document: "# Clubhouse\nSeats 40" } }] } : obedient("")(call));
-    await expect(engine.reflect(scope, resident, { query: "Clubhouse", answerAsDocument: true })).rejects.toThrow(/failed validation twice/);
+    policy = (call) => (isClosing(call) ? answerText("The clubhouse seats 40.") : obedient("")(call));
+    await expect(engine.reflect(scope, resident, { query: "Clubhouse", answerAsDocument: true })).rejects.toThrow(/failed validation twice: the page has no headings/);
+    expect(model.calls.filter(isClosing).at(-1)!.user.join("")).toContain("## Fix this and write the answer again");
   });
 
   it("an answer over max_tokens is rewritten once; structured output fills the caller's schema", async () => {
@@ -331,7 +324,7 @@ describe("closing paths (§6)", () => {
     await remember(scope, ["The pool is 25 meters long and opens at 7am."]);
     const long = "The pool is twenty-five meters long. ".repeat(20);
     policy = (call) => {
-      if (call.toolChoice === "done") return { toolCalls: [{ name: "done", args: { answer: long } }] };
+      if (isClosing(call)) return answerText(long);
       if (call.tools.length === 0 && call.user.join("").includes("## Target")) return "Pool: 25 m.";
       if (call.tools.length === 0 && call.user.join("").includes("## Schema")) return '{"length_m": 25}';
       return obedient("")(call);
@@ -396,7 +389,7 @@ describe("on-demand skills", () => {
 describe("answering from what was found", () => {
   /** Mark facts as the assistant's own words (chunks-mode retain stores everything as the person's). */
   const saidByAssistant = (ids: string[]) => db.superuser(`UPDATE memory.memory_units SET fact_type = 'experience' WHERE id = ANY ($1::uuid[])`, [ids]);
-  const doneCall = () => model.calls.find((c) => c.toolChoice === "done")!;
+  const doneCall = () => model.calls.find(isClosing)!;
 
   // One answering policy: the step that writes reflect's answer reads the same rules as a
   // one-pass answer (advice is always given, a figure they never gave is not known, dates count
@@ -463,14 +456,14 @@ describe("answering from what was found", () => {
       });
       await db.superuser(`UPDATE memory.memory_units SET text = 'You suggested a tomato and lemon juice mixture for the dog.' WHERE tenant_id = $1`, [scope.tenantId]);
     }
-    const doneCalls = () => model.calls.filter((c) => c.toolChoice === "done");
-    const say = (answer: string, found: boolean): ScriptedReply => ({ toolCalls: [{ name: "done", args: { answer, answer_found: found } }] });
+    const doneCalls = () => model.calls.filter(isClosing);
+    const say = (answer: string, found: boolean): ScriptedReply => answerText(answer, found);
 
     it("reads the words behind the closest memories and answers again", async () => {
       const scope = fresh();
       await gistOnly(scope);
       policy = (call) => {
-        if (call.toolChoice !== "done") return obedient("unused")(call);
+        if (!isClosing(call)) return obedient("unused")(call);
         return call.user.join("\n").includes("What was actually said around the closest memories") ? say("Leave it on for 20 minutes.", true) : say("I don't have a record of how long.", false);
       };
       const out = await engine.reflect(scope, resident, { query: "How long did you say to leave the tomato juice mixture on?" });
@@ -483,7 +476,7 @@ describe("answering from what was found", () => {
     it("keeps a found answer as it is: no second look", async () => {
       const scope = fresh();
       await gistOnly(scope);
-      policy = (call) => (call.toolChoice === "done" ? say("A tomato and lemon juice mixture.", true) : obedient("unused")(call));
+      policy = (call) => (isClosing(call) ? say("A tomato and lemon juice mixture.", true) : obedient("unused")(call));
       await engine.reflect(scope, resident, { query: "What did you suggest for the skunk smell?" });
       expect(doneCalls()).toHaveLength(1);
     });
@@ -491,7 +484,7 @@ describe("answering from what was found", () => {
     it("still says it is not recorded when the words do not hold it either", async () => {
       const scope = fresh();
       await gistOnly(scope);
-      policy = (call) => (call.toolChoice === "done" ? say("I don't have a record of the dog's breed.", false) : obedient("unused")(call));
+      policy = (call) => (isClosing(call) ? say("I don't have a record of the dog's breed.", false) : obedient("unused")(call));
       const out = await engine.reflect(scope, resident, { query: "What breed is my dog?" });
       expect(doneCalls()).toHaveLength(2);
       expect(out.abstained).toBe(true);
@@ -504,7 +497,7 @@ describe("answering from what was found", () => {
       await gistOnly(scope);
       await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
       policy = (call) => {
-        if (call.toolChoice !== "done") return obedient("unused")(call);
+        if (!isClosing(call)) return obedient("unused")(call);
         return call.user.join("\n").includes("What was actually said around the closest memories")
           ? { delayMs: 20_000, reply: say("Leave it on for 20 minutes.", true) }
           : say("I don't have a record of how long.", false);
@@ -539,7 +532,7 @@ describe("answering from what was found", () => {
         return obedient("21 days.")(call);
       };
       await engine.reflect(scope, resident, { query: "How many days between Holi and the Sunday mass?" });
-      const done = model.calls.find((c) => c.toolChoice === "done")!.user.join("\n");
+      const done = model.calls.find(isClosing)!.user.join("\n");
       expect(done).toContain("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days");
     });
 
@@ -608,7 +601,7 @@ describe("counting", () => {
     };
     const out = await engine.reflect(scope, resident, { query: "How much did I spend on workshops?" });
     expect(model.calls.some((c) => c.tools.includes("count"))).toBe(true);
-    const user = model.calls.find((c) => c.toolChoice === "done")!.user.join("\n");
+    const user = model.calls.find(isClosing)!.user.join("\n");
     expect(user).toContain("Total: 700 USD");
     expect(user.indexOf("Total: 700 USD")).toBeLessThan(user.indexOf("What they told you"));
     expect(out.text).toBe("$700.");
@@ -648,7 +641,7 @@ describe("time", () => {
     const answer = obedient("The dog is called Biscuit.");
     // Every step takes 2.5 s; the model would keep searching; the answer takes 4 s.
     policy = (call) =>
-      call.toolChoice === "done"
+      isClosing(call)
         ? { delayMs: 4_000, reply: answer(call) }
         : { delayMs: 2_500, reply: call.toolChoice === "required" ? { toolCalls: [{ name: "recall", args: { query: "dog" } }] } : answer(call) };
     const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });

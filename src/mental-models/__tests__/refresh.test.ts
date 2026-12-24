@@ -26,9 +26,10 @@ const evidenceTexts = (call: ScriptedCall) => [...call.user.join("\n").matchAll(
 
 /** A reflect model that searches as told and writes a one-section page listing what it found. */
 const reflector = scriptedAgent((call): ScriptedReply => {
-  if (call.toolChoice === "done") {
+  // The closing: the page as markdown, one heading, one block per fact found.
+  if (call.tools.length === 0 && call.user.join("\n").includes("## Now write the final answer")) {
     const facts = [...new Set(evidenceTexts(call))];
-    return { toolCalls: [{ name: "done", args: { document: { sections: [{ heading: "Facts", blocks: facts.length ? facts : ["Nothing yet."] }] } } }] };
+    return `## Facts\n\n${(facts.length ? facts : ["Nothing yet."]).join("\n\n")}\nANSWER FOUND: yes`;
   }
   if (call.toolChoice === "required") return { toolCalls: [{ name: "answer_ready", args: { answer_found: true } }] };
   if (call.tools.length === 0) return "{}";

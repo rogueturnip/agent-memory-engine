@@ -2,7 +2,7 @@
 name: reflect-evidence-and-citation
 description: How to write an answer grounded only in what was retrieved — supersession, honest gaps, and citations.
 metadata:
-  version: 2
+  version: 3
 ---
 
 Your answer may say only what the retrieved results support.
@@ -33,8 +33,8 @@ Your answer may say only what the retrieved results support.
 
 ## Citing
 
-- Put the ids you relied on in the `done` arrays (`memory_ids`, `observation_ids`,
-  `mental_model_ids`). Never write ids into the answer text unless the question asks for them.
+- Put the id of each memory you rely on in brackets where you use it, like [f3] or [o2]. The
+  ids are taken out before a person reads the answer, and kept as its sources.
 
 ## The answer itself
 

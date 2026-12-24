@@ -27,8 +27,8 @@ import { buildTools, newState, offeredTools, TOOL_DEFAULTS, wordsAroundFound, ty
  *  - a forced opening (pages → observations → facts), set per step by an input
  *    processor;
  *  - gates: no answer before a search, no "not recorded" before recall;
- *  - the answer written by a closing call that may only call `done`, or — when
- *    the run outgrew its context or the model will not call `done` — by a
+ *  - the answer written as plain text by a closing call with no tools, or — when
+ *    the run outgrew its context or the closing came back empty twice — by a
  *    synthesis pass over everything retrieved (map-reduce when it is large);
  *  - citations that can only name what was actually retrieved, and an id
  *    scrubber for anything the model made up.
@@ -107,8 +107,9 @@ export interface ReflectResult {
   overLength: boolean;
   /**
    * The model's own verdict that memory does not hold the answer: the text is
-   * a "not recorded", not an answer. From `done`'s `answer_found`, or from
-   * `answer_ready`'s when synthesis wrote the text. A missing flag reads as found.
+   * a "not recorded", not an answer. From the closing's last line
+   * (`ANSWER FOUND: no`), or from `answer_ready`'s flag when the closing gave none
+   * or synthesis wrote the text. A missing flag reads as found.
    */
   abstained: boolean;
   /** How the answer was written. */
@@ -163,8 +164,6 @@ interface Loop {
   negativeRefused: boolean;
   ready: { answerFound: boolean } | null;
   anyToolCall: boolean;
-  done: DonePayload | null;
-  doneError: string | null;
 }
 
 interface DonePayload {
@@ -174,7 +173,6 @@ interface DonePayload {
   memoryIds: string[];
   observationIds: string[];
   mentalModelIds: string[];
-  directiveCompliance: string | null;
 }
 
 function toolNamesOf(step: unknown): string[] {
@@ -226,8 +224,6 @@ export function parseDocument(raw: unknown): { sections: DocumentSection[] } | {
 export function documentToMarkdown(doc: { sections: DocumentSection[] }): string {
   return doc.sections.map((s) => `${"#".repeat(Math.min(Math.max(s.level, 1), 6))} ${s.heading}\n\n${s.blocks.join("\n\n")}`).join("\n\n");
 }
-
-const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 
 export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promise<ReflectResult> {
   // ── validate ──
@@ -311,8 +307,6 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       negativeRefused: false,
       ready: null,
       anyToolCall: false,
-      done: null,
-      doneError: null,
     };
 
     const tools = buildTools(
@@ -422,7 +416,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const evidence = gatheredEvidence(state, presenter, now);
     const closingSkills = deps.skills.resolve("reflector", skillCtx("closing")).preactivated;
     const closingStarted = Date.now();
-    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, directives, documentMode, temperature, signal: timeout.signal, usage });
+    if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, presenter, documentMode, temperature, signal: timeout.signal, usage });
     // Before "not recorded": read what was actually said around the closest memories, and answer
     // again from that. The fact keeps the gist; the detail asked for is often in the turn beside it.
     // The second look is extra: it runs only when another answer call fits in the time left, and
@@ -436,7 +430,6 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
         const lookStop = new AbortController();
         const lookTimer = setTimeout(() => lookStop.abort(), Math.max(0, lookUntil - Date.now()));
         const first = payload;
-        loop.done = null;
         try {
           const again = await closing(deps, {
             openingText,
@@ -445,7 +438,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
             state,
             loop,
             skills: closingSkills,
-            directives,
+            presenter,
             documentMode,
             temperature,
             signal: AbortSignal.any([timeout.signal, lookStop.signal]),
@@ -462,6 +455,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     }
     let text: string;
     let document: { sections: DocumentSection[] } | null = null;
+    let synthCited: ReturnType<typeof citedIn> | null = null;
     if (payload) {
       document = payload.document;
       text = document ? documentToMarkdown(document) : (payload.answer ?? "");
@@ -471,6 +465,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       path = synth.path;
       text = synth.text;
       document = synth.document;
+      synthCited = citedIn(text, presenter);
     }
     // The answer calls were cancelled by the limit: say that, not "no answer".
     if (timeout.signal.aborted) throw timeout.signal.reason;
@@ -493,9 +488,9 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     // ── §8 citations: only what was retrieved, per kind ──
     const cite = (ids: string[], kind: "fact" | "observation" | "page") => ids.map((x) => presenter.resolve(x)).filter((id) => state.retrieved[kind].has(id));
     const cited = {
-      fact: cite(payload?.memoryIds ?? [], "fact"),
-      observation: cite(payload?.observationIds ?? [], "observation"),
-      page: cite(payload?.mentalModelIds ?? [], "page"),
+      fact: cite(payload?.memoryIds ?? synthCited?.fact ?? [], "fact"),
+      observation: cite(payload?.observationIds ?? synthCited?.observation ?? [], "observation"),
+      page: cite(payload?.mentalModelIds ?? synthCited?.page ?? [], "page"),
     };
     const basedOn = await buildBasedOn(deps, state, cited, directives);
 
@@ -542,15 +537,13 @@ interface ClosingInput {
   state: ReflectState;
   loop: Loop;
   skills: InlineSkill[];
-  directives: readonly Directive[];
+  presenter: Presenter;
   documentMode: boolean;
   temperature: number | undefined;
   signal: AbortSignal;
   usage: Usage;
 }
 
-/** The answer, written by a call that may only call `done`. Null: the provider will not, so synthesis writes it. */
-/** A tool call whose arguments did not parse, as a provider reports it. */
 /** The least share of the time limit kept back for writing the answer, however fast the model. */
 const MIN_RESERVE = 0.2;
 
@@ -579,76 +572,105 @@ export function newPace(limitMs: number, now: () => number = Date.now) {
   };
 }
 
-const BAD_TOOL_JSON = /invalid arguments|could not be parsed|invalid character|unexpected (end|token)/i;
-const DONE_NOT_JSON =
-  'your done call\'s arguments were not valid JSON (for example a string missing its closing quote, or a quote inside a string not escaped as \\"). Call done again with one valid JSON object.';
+/** The closing's last line: whether the memories held the answer. Read, then cut from the answer. */
+const FOUND_LINE = /\n?[ \t]*[*_`]*answer[ _]found[*_`]*\s*[:=-][\s*_`]*(yes|no|true|false)\b[*_`.]*[ \t]*$/i;
 
+/** The answer text and the closing's own verdict on whether it found one (null when it gave none). */
+export function readFound(raw: string): { text: string; found: boolean | null } {
+  const t = raw.trim();
+  const m = FOUND_LINE.exec(t);
+  if (!m) return { text: t, found: null };
+  return { text: t.slice(0, m.index).trim(), found: /^(yes|true)$/i.test(m[1]!) };
+}
+
+/**
+ * A knowledge page written as markdown: one section per heading, its paragraphs as blocks. A
+ * small model writes markdown reliably and a JSON document of sections not, so the page is read
+ * from the markdown rather than asked for as JSON.
+ */
+export function markdownToDocument(raw: string): { sections: DocumentSection[] } | { error: string } {
+  const sections: DocumentSection[] = [];
+  let current: DocumentSection | null = null;
+  let para: string[] = [];
+  let before = "";
+  const flush = () => {
+    const block = para.join("\n").trim();
+    para = [];
+    if (!block) return;
+    if (current) current.blocks.push(block);
+    else before += block;
+  };
+  for (const line of raw.replace(/^```(?:markdown|md)?\s*\n([\s\S]*?)\n```\s*$/i, "$1").split("\n")) {
+    const h = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (h) {
+      flush();
+      current = { heading: h[2]!.trim(), level: h[1]!.length, blocks: [] };
+      sections.push(current);
+    } else if (!line.trim()) flush();
+    else para.push(line);
+  }
+  flush();
+  if (sections.length === 0) return { error: "the page has no headings: start each section with a markdown heading such as \"## Opening hours\"" };
+  if (before) return { error: "write nothing before the first heading" };
+  const empty = sections.filter((s) => s.blocks.length === 0).map((s) => `"${s.heading}"`);
+  if (empty.length) return { error: `every heading needs text under it: ${empty.join(", ")} has none` };
+  return { sections };
+}
+
+/** Aliases written in the answer ([f3], (o2), p1), as ids per kind: what the answer cites. */
+function citedIn(text: string, presenter: Presenter): { fact: string[]; observation: string[]; page: string[] } {
+  const out = { fact: [] as string[], observation: [] as string[], page: [] as string[] };
+  for (const m of text.matchAll(/\b[fop]\d+\b/g)) {
+    const id = presenter.resolve(m[0]);
+    if (id === m[0]) continue;
+    const kind = presenter.kind(id);
+    if (kind === "fact" || kind === "observation" || kind === "page") if (!out[kind].includes(id)) out[kind].push(id);
+  }
+  return out;
+}
+
+/**
+ * §6.1: the answer, written as plain text by a call with no tools. It once had to go inside a
+ * `done` tool call's JSON arguments, which a small local model sometimes broke (a stray brace,
+ * a zero byte), costing a re-ask every time. Everything `done` carried now comes from the text:
+ * citations from the ids in it, whether it found the answer from its last line, a page's
+ * sections from its headings. Null: two empty replies, so synthesis writes it.
+ */
 async function closing(deps: ReflectDeps, c: ClosingInput): Promise<DonePayload | null> {
-  const needsCompliance = c.directives.length > 0;
-  const done = createTool({
-    id: "done",
-    description: c.documentMode
-      ? "Give the final answer as a document of sections, with the ids you relied on."
-      : `Give the final answer (markdown), with the ids you relied on.${c.opening.outputLanguage ? ` Write it only in ${c.opening.outputLanguage}.` : ""}`,
-    inputSchema: z.object({}).passthrough(),
-    execute: (async (input: Record<string, unknown>) => {
-      let document: DonePayload["document"] = null;
-      let answer: string | null = null;
-      if (c.documentMode) {
-        const parsed = parseDocument(input["document"]);
-        if ("error" in parsed) return (c.loop.doneError = parsed.error), { error: parsed.error };
-        document = parsed;
-      } else {
-        answer = typeof input["answer"] === "string" ? input["answer"].trim() : "";
-        if (!answer) return (c.loop.doneError = "answer must be a non-empty string"), { error: c.loop.doneError };
-      }
-      const compliance = typeof input["directive_compliance"] === "string" ? input["directive_compliance"].trim() : "";
-      if (needsCompliance && !compliance) return (c.loop.doneError = "directive_compliance is required: one line per rule"), { error: c.loop.doneError };
-      c.loop.done = {
-        answer,
-        document,
-        answerFound: !isFalse(input["answer_found"]),
-        memoryIds: strings(input["memory_ids"]),
-        observationIds: strings(input["observation_ids"]),
-        mentalModelIds: strings(input["mental_model_ids"]),
-        directiveCompliance: compliance || null,
-      };
-      return { ok: true };
-    }) as never,
-  });
-  // One re-ask with the field errors; a second failure fails a document, and hands prose to synthesis.
-  for (let attempt = 0; attempt < 2 && !c.loop.done; attempt++) {
-    const feedback = attempt > 0 ? (c.loop.doneError ?? undefined) : undefined;
-    c.loop.doneError = null;
-    let out: unknown;
-    try {
-      out = await deps.reflector.generate(
-        [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.evidence, c.opening, feedback) }],
-        {
-          toolsets: { memory: { done } as never },
-          maxSteps: 1,
-          toolChoice: { type: "tool", toolName: "done" },
-          abortSignal: c.signal,
-          modelSettings: { temperature: c.temperature, maxRetries: 1 },
-        } as never,
-      );
-    } catch (err) {
-      // A provider that parses tool calls itself (Ollama) refuses the call instead of passing it on.
-      if (c.signal.aborted || !BAD_TOOL_JSON.test(err instanceof Error ? err.message : String(err))) throw err;
-      c.loop.doneError = DONE_NOT_JSON;
+  let feedback: string | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const out = await deps.reflector.generate(
+      [...c.skills.map((s) => ({ role: "system" as const, content: activationText(s) })), { role: "user" as const, content: closingMessage(c.openingText, c.evidence, c.opening, feedback) }],
+      { abortSignal: c.signal, modelSettings: { temperature: c.temperature, maxRetries: 1 } } as never,
+    );
+    addUsage(c.usage, out);
+    const { text, found } = readFound((out as { text?: string }).text ?? "");
+    if (!text) {
+      feedback = "your reply was empty. Write the answer.";
       continue;
     }
-    addUsage(c.usage, out);
-    if (!c.loop.done && !c.loop.doneError) {
-      // `done` was called but never ran: its arguments were not JSON (a smaller model's slip, like a
-      // string missing its closing quote). That is worth one re-ask, like any other field error.
-      const calledDone = ((out as { steps?: unknown[] }).steps ?? []).some((s) => toolNamesOf(s).includes("done"));
-      if (!calledDone) break; // no `done` call at all: the provider will not produce it
-      c.loop.doneError = DONE_NOT_JSON;
+    let document: DonePayload["document"] = null;
+    if (c.documentMode) {
+      const parsed = markdownToDocument(text);
+      if ("error" in parsed) {
+        feedback = parsed.error;
+        continue;
+      }
+      document = parsed;
     }
+    const cited = citedIn(text, c.presenter);
+    return {
+      answer: document ? null : text,
+      document,
+      // No last line: the search's own verdict (`answer_ready`), and found when it gave none either.
+      answerFound: found ?? c.loop.ready?.answerFound ?? true,
+      memoryIds: cited.fact,
+      observationIds: cited.observation,
+      mentalModelIds: cited.page,
+    };
   }
-  if (!c.loop.done && c.documentMode && c.loop.doneError) throw new ReflectError(`the document failed validation twice: ${c.loop.doneError}`);
-  return c.loop.done;
+  if (c.documentMode && feedback) throw new ReflectError(`the document failed validation twice: ${feedback}`);
+  return null;
 }
 
 // ── §6.2–6.3 forced synthesis and map-reduce ─────────────────────────────
