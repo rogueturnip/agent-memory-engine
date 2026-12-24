@@ -33,7 +33,7 @@ async function oneFact(scope: MemoryScope, text = "The gate code is 1234.") {
   return out.items[0]!.factIds[0]!;
 }
 const statuses = (scope: MemoryScope) =>
-  db.superuser<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY created_at`, [scope.tenantId]);
+  db.superuser<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY id`, [scope.tenantId]);
 
 beforeAll(async () => {
   db = await createTestDatabase();
@@ -158,7 +158,8 @@ describe("history", () => {
     delete (gone as Record<string, unknown>)["status"];
     const legacy = { ...archive, tables: { ...archive.tables, memory_supersessions: [], memory_units_invalidated: [gone] } };
     await engine.transfer.import(to, legacy);
-    expect(await statuses(to)).toEqual([
+    // The archived fact's id is older than the kept one's: compare by text, not order.
+    expect((await statuses(to)).sort((x, y) => x.text.localeCompare(y.text))).toEqual([
       { text: "Kept.", status: "active" },
       { text: "Taken out.", status: "retracted" },
     ]);
@@ -191,5 +192,5 @@ describe("migration 11", () => {
     } finally {
       await pg.close();
     }
-  });
+  }, 60_000); // builds a database from every migration: slow on a busy machine
 });

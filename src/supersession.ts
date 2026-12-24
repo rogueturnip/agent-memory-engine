@@ -1,5 +1,6 @@
 import type { Tx } from "./db";
 import type { MemoryScope } from "./scope";
+import { chainStatus, type Chain } from "./integrity";
 
 /**
  * How a fact stops being current (issue #7). Facts are append-only (migration 11): nothing ever
@@ -30,14 +31,21 @@ export interface Supersession {
 }
 
 /** Mark the current facts among `oldIds` superseded (or retracted), and record why. Returns the ids changed. */
-export async function supersede(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Supersession): Promise<string[]> {
+export async function supersede(tx: Tx, scope: MemoryScope, chain: Chain, oldIds: readonly string[], s: Supersession): Promise<string[]> {
   if (oldIds.length === 0) return [];
-  // The changed rows are history the moment they change, and history is hidden: read it for
-  // these two statements only, then put the transaction back as it was.
+  // The changed rows are history the moment they change, and history is hidden.
+  const changed = await withHistory(tx, () => mark(tx, scope, oldIds, s));
+  // Written down in the same transaction: a status no entry records shows in verify.
+  await chainStatus(tx, scope, chain, changed, s.kind === "retracts" ? "retracted" : "superseded");
+  return changed;
+}
+
+/** Run `fn` with history readable, then put the transaction back as it was. Visibility still applies. */
+export async function withHistory<T>(tx: Tx, fn: () => Promise<T>): Promise<T> {
   const was = (await tx.query<{ v: string }>(`SELECT coalesce(current_setting('memory.history', true), '') AS v`)).rows[0]?.v ?? "";
   await tx.query(`SELECT set_config('memory.history', 'on', true)`);
   try {
-    return await mark(tx, scope, oldIds, s);
+    return await fn();
   } finally {
     await tx.query(`SELECT set_config('memory.history', $1, true)`, [was]);
   }

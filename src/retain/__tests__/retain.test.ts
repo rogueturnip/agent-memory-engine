@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createChain } from "../../integrity";
 import { SKILL_RULES } from "../../engine";
 import { memoryDate } from "../../recall/render";
 import { SYSTEM, type MemoryScope, type Viewer } from "../../scope";
@@ -20,7 +21,7 @@ const facts = (...list: object[]) => JSON.stringify({ facts: list });
 
 function deps(reply: Parameters<typeof scriptedAgent>[0], extra: Partial<RetainDeps> = {}) {
   const { agent, calls } = scriptedAgent(reply);
-  return { deps: { pool: db.pool, extractor: agent, embed, skills, chunkSize: 3000, ...extra } satisfies RetainDeps, calls };
+  return { deps: { pool: db.pool, extractor: agent, embed, skills, chunkSize: 3000, chain: createChain(), ...extra } satisfies RetainDeps, calls };
 }
 
 async function rows<R>(sql: string, params: unknown[] = []) {
@@ -140,7 +141,7 @@ describe("retain", () => {
     await retain(v1.deps, scope, SYSTEM, { items: [{ content: "v1", documentId: "budget" }] });
     const v2 = deps(() => facts({ what: "Dues are $220 a month", fact_type: "world", entities: [] }));
     await retain(v2.deps, scope, SYSTEM, { items: [{ content: "v2", documentId: "budget" }] });
-    const units = await rows<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY created_at`, [scope.tenantId, scope.bankId]);
+    const units = await rows<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 ORDER BY id`, [scope.tenantId, scope.bankId]);
     expect(units).toEqual([
       { text: "Dues are $200 a month", status: "superseded" },
       { text: "Dues are $220 a month", status: "active" },

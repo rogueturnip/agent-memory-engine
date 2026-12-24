@@ -50,7 +50,7 @@ beforeEach(() => {
 });
 
 const history = (scope: MemoryScope) =>
-  db.superuser<{ id: string; text: string; status: string }>(`SELECT id, text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY created_at`, [scope.tenantId]);
+  db.superuser<{ id: string; text: string; status: string }>(`SELECT id, text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY id`, [scope.tenantId]);
 const why = (scope: MemoryScope) =>
   db.superuser<{ old_id: string; new_id: string | null; kind: string; said_by: string | null; statement: string | null; visibility: string }>(
     `SELECT old_id, new_id, kind, said_by, statement, visibility FROM memory.memory_supersessions WHERE tenant_id = $1 ORDER BY created_at`,

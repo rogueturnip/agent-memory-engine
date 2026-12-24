@@ -770,6 +770,30 @@ which are derived, stay rewritable.
 > Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason;
 > an archive exported from 0.2 imports the same way.
 
+## Proving nothing changed
+
+Every fact's life is written into a hash chain, one per bank: as it was written, when it was
+superseded or retracted, and when it was forgotten. The chain holds ids and hashes, never words.
+`memory.integrity.verify(scope)` replays it against the facts as they are now, and reports
+anything changed, deleted or added around the engine, even by a superuser with the database's
+triggers turned off.
+
+```ts
+const memory = createMemoryEngine({ /* … */, integrity: { key: process.env.MEMORY_INTEGRITY_KEY } });
+const report = await memory.integrity.verify(scope);
+if (!report.ok) console.warn(report.changed, report.missing, report.unchained, report.broken);
+```
+
+With a `key`, every entry is an HMAC under it, so nobody without the key can forge one that
+verifies. Keep it outside the database, and pass the same one every time. Without a key the chain
+still shows tampering, unless the whole chain after some point is rewritten too; keep
+`report.head` somewhere else to catch that.
+
+> **Upgrading from 0.2.** Migration 12 marks existing banks unsealed: their facts have no chain
+> yet, and `verify` reports them as `unsealed`, not tampered. Call
+> `memory.integrity.seal(scope)` once per bank after migrating. Banks created after migration 12
+> start sealed.
+
 ## Testing your integration
 
 `@rogueturnip/agent-memory-engine/testing` runs a real Postgres in-process (PGlite) with every

@@ -1,4 +1,5 @@
 import type { Tally } from "./tally/types";
+import { chainForgotten, type Chain } from "./integrity";
 import { withDiscovery, withScope, type SqlPool } from "./db";
 import { invalidInput } from "./errors";
 import { SYSTEM, type MemoryScope } from "./scope";
@@ -94,7 +95,7 @@ export async function exportPerson(pool: SqlPool, userId: string): Promise<Perso
   return out;
 }
 
-export async function forgetPerson(pool: SqlPool, userId: string): Promise<ForgetResult> {
+export async function forgetPerson(pool: SqlPool, chain: Chain, userId: string): Promise<ForgetResult> {
   const result: ForgetResult = { scopes: 0, facts: 0, documents: 0, queuedRetainsErased: 0 };
   for (const scope of await scopesOf(pool, userId)) {
     result.scopes++;
@@ -104,10 +105,12 @@ export async function forgetPerson(pool: SqlPool, userId: string): Promise<Forge
       // first would cascade them away uncounted); then their documents, whose
       // chunks cascade.
       const facts = await tx.query(
-        `DELETE FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3 RETURNING id`,
+        `DELETE FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3 RETURNING id::text AS id, fact_type`,
         base,
       );
       result.facts += facts.rows.length;
+      // Each fact forgotten leaves a tombstone in the chain: its hash, none of its words.
+      await chainForgotten(tx, scope, chain, (facts.rows as { id: string; fact_type: string }[]).filter((r) => r.fact_type !== "observation").map((r) => r.id));
       const docs = await tx.query(
         `DELETE FROM memory.memory_documents WHERE tenant_id = $1 AND bank_id = $2 AND visibility = 'private' AND owner_user_id = $3 RETURNING id`,
         base,

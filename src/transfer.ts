@@ -1,4 +1,5 @@
 import { uuidv7 } from "./ids";
+import { chainInserted, type Chain } from "./integrity";
 import type { SqlPool, Tx } from "./db";
 import { withScope } from "./db";
 import { conflict, invalidInput, notFound } from "./errors";
@@ -177,6 +178,7 @@ export async function importBank(
   scope: MemoryScope,
   embed: (texts: string[]) => Promise<number[][]>,
   archive: unknown,
+  chain: Chain,
   opts: { by?: string | null } = {},
 ): Promise<ImportResult> {
   assertScope(scope);
@@ -219,6 +221,8 @@ export async function importBank(
     for (const [i, u] of units.entries()) {
       await tx.query(`UPDATE memory.memory_units SET embedding = $4::vector WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [scope.tenantId, scope.bankId, u["id"], vectorLiteral(vectors[i]!)]);
     }
+    // The imported facts start this bank's chain as they arrived (PR 4 checks the source's chain first).
+    await chainInserted(tx, scope, chain, units.filter((u) => u["fact_type"] !== "observation").map((u) => String(u["id"])));
     for (const [i, m] of pages.entries()) {
       await tx.query(`UPDATE memory.memory_mental_models SET embedding = $4::vector WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`, [
         scope.tenantId,

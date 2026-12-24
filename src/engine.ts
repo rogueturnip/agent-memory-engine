@@ -1,4 +1,5 @@
 import { Agent } from "@mastra/core/agent";
+import { createChain, seal as sealChain, verify as verifyChain, type IntegrityOptions, type VerifyReport } from "./integrity";
 import type { MastraModelConfig } from "@mastra/core/llm";
 import { deleteBank, ensureBank, getBank, getTenantOverrides, setTenantOverrides, updateBank, type Bank, type BankPatch } from "./banks";
 import { configSchema, DEFAULT_CONFIG, resolveConfig, type ConfigOverrides, type MemoryConfig } from "./config";
@@ -99,6 +100,12 @@ export interface MemoryEngineOptions {
   reranker?: Reranker;
   /** Must equal the `textSearchConfig` the baseline was rendered with. Default "english". */
   textSearchConfig?: string;
+  /**
+   * The hash chain that makes a change made around the engine show (`integrity.verify`). With a
+   * `key`, every entry is an HMAC under it, so nobody without the key can forge one. Pass the
+   * same key every time, and keep it outside the database. Default: SHA-256, no key.
+   */
+  integrity?: IntegrityOptions;
   /** How background work reaches `operations.run(id)` (a job queue, or a background task). */
   jobs: JobTransport;
   /** Global config; tenants and banks override per key. */
@@ -254,6 +261,13 @@ export interface MemoryEngine {
    * Transfer: one bank as a portable archive (no vectors — import recomputes
    * them). Every row keeps its visibility. Import only fills an empty bank.
    */
+  /** The hash chain over every fact (migration 12). */
+  integrity: {
+    /** Replay the bank's chain against its facts as they are now. Read-only. */
+    verify(scope: MemoryScope): Promise<VerifyReport>;
+    /** Chain a bank's facts from before 0.3.0, once, after migrating. Until then `verify` reports them unsealed. */
+    seal(scope: MemoryScope): Promise<{ sealed: number }>;
+  };
   transfer: {
     export(scope: MemoryScope): Promise<MemoryArchive>;
     import(scope: MemoryScope, archive: unknown, opts?: { by?: string | null }): Promise<ImportResult>;
@@ -349,6 +363,7 @@ export interface TenantMemoryOverview {
 }
 
 export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
+  const chain = createChain(opts.integrity);
   const log = opts.logger ?? noop;
   const global = configSchema.parse({ ...DEFAULT_CONFIG, ...opts.config });
   // Background kinds. They close over this engine's own retain, so a queued
@@ -538,7 +553,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     const tenant = await system(scope, (tx) => getTenantOverrides(tx, scope.tenantId));
     const cfg = resolveConfig(global, tenant, bank.config);
     const out = await retain(
-      { pool: opts.pool, extractor, embed: opts.embed, skills, chunkSize: cfg.retainChunkSize, mission: bank.mission, defense },
+      { pool: opts.pool, extractor, embed: opts.embed, skills, chunkSize: cfg.retainChunkSize, mission: bank.mission, defense, chain },
       scope,
       actor,
       request,
@@ -659,7 +674,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     curation: {
       list: (scope, actor, listOpts) => listFacts(opts.pool, assertScope(scope), actor, listOpts),
       async correct(scope, curator, id, statement) {
-        const out = await correctFact(opts.pool, assertScope(scope), curator, id, statement, async (visibility, words) => {
+        const out = await correctFact(opts.pool, chain, assertScope(scope), curator, id, statement, async (visibility, words) => {
           // Stored as a conversation turn is: extracted, dated now, at the old fact's visibility.
           const documentId = `correction:${uuidv7()}`;
           const said = await retainNow(scope, curator.actor, { items: [{ content: words, visibility, eventDate: new Date(), context: "a correction", documentId }] });
@@ -669,17 +684,21 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
         return out;
       },
       async retract(scope, curator, id, statement) {
-        const out = await retractFact(opts.pool, assertScope(scope), curator, id, statement);
+        const out = await retractFact(opts.pool, chain, assertScope(scope), curator, id, statement);
         await afterCuration(scope, []);
         return out;
       },
       audit: (scope, reader, auditOpts) => auditLog(opts.pool, assertScope(scope), reader, auditOpts),
     },
+    integrity: {
+      verify: (scope) => verifyChain(opts.pool, assertScope(scope), chain),
+      seal: (scope) => sealChain(opts.pool, assertScope(scope), chain),
+    },
     transfer: {
       export: (scope) => exportBank(opts.pool, scope),
-      import: (scope, archive, importOpts) => importBank(opts.pool, scope, opts.embed, archive, importOpts),
+      import: (scope, archive, importOpts) => importBank(opts.pool, scope, opts.embed, archive, chain, importOpts),
       async clone(from, to, cloneOpts) {
-        return importBank(opts.pool, to, opts.embed, await exportBank(opts.pool, from), cloneOpts);
+        return importBank(opts.pool, to, opts.embed, await exportBank(opts.pool, from), chain, cloneOpts);
       },
     },
     templates: {
@@ -813,11 +832,11 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     },
     people: {
       export: (userId) => exportPerson(opts.pool, userId),
-      forget: (userId) => forgetPerson(opts.pool, userId),
+      forget: (userId) => forgetPerson(opts.pool, chain, userId),
     },
     documents: {
       async forget(scope, documentIds) {
-        const out = await forgetDocuments(opts.pool, scope, documentIds);
+        const out = await forgetDocuments(opts.pool, chain, scope, documentIds);
         if (out.facts > 0) await afterCuration(scope, []);
         return out;
       },
