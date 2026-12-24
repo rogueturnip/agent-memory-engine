@@ -123,7 +123,10 @@ reads the `memory-answering` and `temporal-questions` skills, the same rules as 
 (`answer_found: false`) but the searches found something, reflect reads the words the closest
 memories came from (the first `VERIFY_MEMORIES`, 8, in the order found; an observation through
 up to three facts it was built from): the turn each was taken from and one either side, by
-speaker, read as the viewer. It adds them after the evidence and asks for the answer once more,
+speaker, read as the viewer. The turn a memory came from is quoted up to 2,000 characters; a
+longer one is quoted from the stretch holding the most words of the question and the memory, so
+a detail deep in a long answer or a pasted article is in the quote. The turns either side keep
+their first 600 characters. It adds them after the evidence and asks for the answer once more,
 and that answer stands, found or not. A small extracting model keeps a statement's gist and drops
 its detail (how long to leave a mixture on, which chords, a person's title); the detail is in the
 turn beside the memory. It costs one more call, only when the answer would otherwise be "not
