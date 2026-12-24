@@ -20,9 +20,11 @@ One new migration: `0010_tally`. Apply it before deploying this version.
 - **`between`: time gaps counted in code.** Reflect has a new tool for "how many days, weeks or
   months": the model names two found memories (or a date one of them gives, or today) and code
   counts the gap, as the ledger counts things. A date no memory gives is refused, as is the edge
-  of a month-only date: "in March" says when, not how long. Small models get calendar arithmetic wrong when they do it. On LongMemEval questions no
-  tuning used, with a local Gemma 4 26B, reflect for every question went from 55–65% to 88–90%,
-  graded by Qwen3-32B.
+  of a month-only date: "in March" says when, not how long. Small models get calendar arithmetic
+  wrong when they do it.
+- **The result.** On two sets of 50 LongMemEval questions no tuning used, with a local Gemma 4 26B,
+  reflect for every question scores 84–86% and 78–82%, graded by Qwen3-32B; before this release it
+  scored 55–65%.
 - **A counting ledger.** A fact can carry a tally: the one countable thing it records (kind, item,
   done/planned/cancelled, amount and unit, quantity). It is written at retain and never changed.
   `engine.tally()` reads the rows as the viewer and merges repeats, such as one bookshelf bought

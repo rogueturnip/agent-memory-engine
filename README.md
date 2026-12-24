@@ -98,18 +98,20 @@ What these numbers are not:
 
 Release 0.2.0, every model local through Ollama, $0: Gemma 4 26B (a mixture-of-experts model)
 extracts, consolidates and answers, `embeddinggemma` embeds, and Qwen3-32B grades with
-LongMemEval's own prompt. Oracle variant, 50 questions no tuning ever used, drawn to match the
-benchmark's mix of question types:
+LongMemEval's own prompt. Oracle variant, two sets of 50 questions no tuning ever used, each
+drawn to match the benchmark's mix of question types:
 
-| How it answers | Correct |
-|---|---|
-| **Reflect** (`engine.reflect`: several searches, then one answer from everything found) | **88, 88 and 90%** by run |
-| One recall and one answer, with the ledger and the words behind each memory (`sourceExcerpts`) | 84 and 86% |
-| One recall and one answer, with the ledger | 76 and 74% |
-| One recall and one answer | 64 and 74% |
+| How it answers | First 50 | Second 50 |
+|---|---|---|
+| **Reflect** (`engine.reflect`: several searches, then one answer from everything found) | **86 and 84%** | **78%** (82 and 82% one commit earlier) |
+| One recall and one answer, with the ledger and the words behind each memory (`sourceExcerpts`) | 84 and 86% | |
+| One recall and one answer, with the ledger | 76 and 74% | |
+| One recall and one answer | 64 and 74% | 62% |
 
 - **For scale:** the LongMemEval paper gives GPT-4o 87.0% on the oracle variant (92.4% with
-  chain-of-note), and Llama 3.1 70B 74.4%. Reflect on a local 26B model is level with GPT-4o.
+  chain-of-note), and Llama 3.1 70B 74.4%. Reflect on a local 26B model is close to GPT-4o.
+- **Run to run, a score moves by several points.** Most of the difference between runs is the
+  grader passing an answer once and failing the same words the next time.
 - **What a small model loses** is mostly at storing time: a cost, a trip's length or a name left
   out of the fact. Reflect gets it back by searching again and reading the words a memory came
   from; the one-pass answer by quoting them.
