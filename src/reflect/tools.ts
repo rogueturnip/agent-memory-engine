@@ -334,7 +334,7 @@ export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
     tools["between"] = createTool({
       id: "between",
       description:
-        "How long between two things: days, weeks and months, counted in code. Give each as a memory's id (its date is used) or a date (YYYY-MM-DD); leave `to` out to count to today. Use it for every \"how many days/weeks/months\" and \"how long ago\" instead of working it out.",
+        "How long between two things: days, weeks and months, counted in code. Give each as a found memory's id (its date is used) or a date a found memory gives (YYYY-MM-DD); leave `to` out to count to today. Use it for every \"how many days/weeks/months\" and \"how long ago\" instead of working it out.",
       inputSchema: loose({ from: z.string().optional(), to: z.string().optional(), reason }),
       execute: (async (input: { from?: unknown; to?: unknown }) =>
         traced(ctx, "between", input as Record<string, unknown>, async () => {
@@ -342,8 +342,20 @@ export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {
             if (v === undefined || v === null || v === "") return { date: ctx.asOf, label: "today", rough: false };
             if (typeof v !== "string") return { error: "from and to are memory ids or dates (YYYY-MM-DD)" };
             if (/^\d{4}-\d{2}-\d{2}$/.test(v.trim())) {
-              const d = new Date(`${v.trim()}T00:00:00Z`);
-              return Number.isNaN(d.getTime()) ? { error: `${v} is not a date` } : { date: d, label: v.trim(), rough: false };
+              const day = v.trim();
+              const d = new Date(`${day}T00:00:00Z`);
+              if (Number.isNaN(d.getTime())) return { error: `${v} is not a date` };
+              // A date must be one the memories give: code counts what was recorded, not the
+              // model's reading of it. The edge of "in March" is not the day anything happened: a
+              // model once counted March 1 → 31 as a 31-day stay beside "a 4-day trip".
+              const days = recordedDays(ctx);
+              if (days.exact.has(day) || day === isoDay(ctx.asOf)) return { date: d, label: day, rough: false };
+              const vague = days.vague.get(day);
+              if (vague)
+                return {
+                  error: `${day} is only the edge of "${vague}" in a found memory: it says when, not on which day or for how long. Give the memory's id for an approximate count, or use a length the memories state.`,
+                };
+              return { error: `${day} is not a date any found memory gives: give a found memory's id, or a date one of them states` };
             }
             const id = ctx.presenter.resolve(v.trim());
             const hit = ctx.state.evidence.get(id);
@@ -490,4 +502,27 @@ export async function offeredTools(ctx: Pick<ToolContext, "pool" | "scope" | "vi
   if (docs > 0) out.add("expand");
   if (tallies > 0) out.add("count");
   return out;
+}
+
+const isoDay = (d: Date) => d.toISOString().slice(0, 10);
+
+/** The days found memories give: exact dates, and the edges of ranges that only name a month or year. */
+function recordedDays(ctx: ToolContext): { exact: Set<string>; vague: Map<string, string> } {
+  const exact = new Set<string>();
+  const vague = new Map<string, string>();
+  for (const hit of ctx.state.evidence.values()) {
+    const start = hit.fact.occurredStart ? new Date(hit.fact.occurredStart) : null;
+    const end = hit.fact.occurredEnd ? new Date(hit.fact.occurredEnd) : null;
+    if (hit.fact.mentionedAt) exact.add(isoDay(new Date(hit.fact.mentionedAt)));
+    if (!start) continue;
+    if (isCoarseRange(start, end)) {
+      const name = end && end.getUTCMonth() !== start.getUTCMonth() ? String(start.getUTCFullYear()) : start.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+      vague.set(isoDay(start), name);
+      if (end) vague.set(isoDay(end), name);
+      continue;
+    }
+    exact.add(isoDay(start));
+    if (end) exact.add(isoDay(end));
+  }
+  return { exact, vague };
 }

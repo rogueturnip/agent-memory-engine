@@ -41,7 +41,7 @@ not given.
 | `recall` | Recall is enabled | `query`, `max_tokens` (default 2048), `max_chunk_tokens` (default 1000, min 1000) | `memories[]` (`world` and `experience` only, pruned as above, entity names included) and a `chunks` map of source text |
 | `expand` | The bank stores document text | `memory_ids[]` (a bare string is accepted as one id), `depth`: `chunk` or `document` | Per id: the memory, its chunk and, at `document` depth, the document text and metadata, or a per-id error. A memory outside the tag scope reads as not found. A visible memory whose *document* is outside the scope says the source is withheld, and no text is fetched |
 | `count` | The host gave reflect the ledger (`engine.reflect` does) and the viewer can see at least one fact with a tally | `question` | The ledger's working for the question (`engine.tally`: rows merged and counted in code, the total per unit), or a line saying nothing recorded counts. The answer step reads it above the memories |
-| `between` | Always | `from`, optional `to`: a found memory's id (its occurred date, else when it was said) or a date `YYYY-MM-DD`; no `to` is the asking date | The gap counted in code: days, whole weeks and calendar months with what is left over, and the count including both days ("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days"). A month- or year-only date is flagged approximate. An id no search returned, or a non-date, is an error back to the model. The answer step reads it above the memories. Small models get calendar arithmetic wrong; the model picks, code counts, as with `count` |
+| `between` | Always | `from`, optional `to`: a found memory's id (its occurred date, else when it was said) or a date `YYYY-MM-DD` that a found memory gives (an exact occurred day, or the day it was said); no `to` is the asking date | The gap counted in code: days, whole weeks and calendar months with what is left over, and the count including both days ("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days"). A month- or year-only date is flagged approximate. An id no search returned, a non-date, or a date no found memory gives is an error back to the model; the edge of a month- or year-only range is refused by name ("2023-03-01 is only the edge of \"March 2023\""), since it says when, not how long: a model counted "in March" as a 31-day stay beside "a 4-day trip". The answer step reads it above the memories. Small models get calendar arithmetic wrong; the model picks, code counts, as with `count` |
 | `answer_ready` | The closing step writes the answer (§6) | `answer_found: boolean` | A stop signal only |
 | `done` | Always | `answer` (markdown) **or** `document` (`{sections:[{heading, level, blocks[]}]}`), `answer_found`, `memory_ids[]`, `observation_ids[]`, `mental_model_ids[]`, plus `directive_compliance` when directives apply | The final answer |
 
@@ -124,7 +124,10 @@ speaker, read as the viewer. It adds them after the evidence and asks for the an
 and that answer stands, found or not. A small extracting model keeps a statement's gist and drops
 its detail (how long to leave a mixture on, which chords, a person's title); the detail is in the
 turn beside the memory. It costs one more call, only when the answer would otherwise be "not
-recorded", and never runs when nothing was found or the time is spent.
+recorded", and never runs when nothing was found. It is extra work, so it runs only when one more
+answer call, as long as the first took, still fits before the time kept for the answer (the last
+`MIN_RESERVE`, 20%, of the limit). If it has not finished by then it is cancelled and the first
+answer stands: a second look never costs the run the answer it already had.
 
 1. **Closing `done`:** append a user turn asking for the final answer now, restating the
    question, the length target and the answer instructions, with tool choice named `done`, on

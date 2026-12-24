@@ -301,6 +301,7 @@ async function main() {
         if (ledger && process.env.MEMORY_EVAL_TALLY_DEBUG) console.error(`TALLY ${question}\n${ledger.rows.map((r, i) => `${i + 1}. ${r.at?.slice(0, 10)} ${JSON.stringify(r.tally)} ${r.text.slice(0, 160)}`).join("\n")}\n${ledger.text}`);
         if (!ledger && (values.answer === "reflect" || (values.answer === "reflect-counts" && counting))) {
           const out = await engine.reflect(scope, { userId: "eval-user", audiences: [] }, { query: question, asOf: questionDate, budget: "mid" });
+          if (process.env.MEMORY_EVAL_TRACE) console.error(`TRACE ${question}\n${out.toolTrace.map((t) => `${t.tool} ${JSON.stringify(t.args)}\n  → ${JSON.stringify(t.output ?? t.error).slice(0, 600)}`).join("\n")}\nANSWER ${out.text}`);
           return { text: out.text, usage: out.usage };
         }
         const gateUsage: Usage = { inputTokens: ledger?.usage.inputTokens ?? 0, outputTokens: ledger?.usage.outputTokens ?? 0 };

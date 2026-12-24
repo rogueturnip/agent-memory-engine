@@ -2,7 +2,7 @@
 name: temporal-questions
 description: Load for questions about time — how long ago, since when, before or after, in what order, what was true as of a date, or how many times something happened in a period.
 metadata:
-  version: 4
+  version: 5
 ---
 
 ## Anchor on the asking date
@@ -40,9 +40,12 @@ change does not apply; an earlier one may have been superseded by another before
 ## Spans and counts
 
 - Days, weeks or months between two dates: when you have the `between` tool, call it with the
-  two memories' ids (or a date, YYYY-MM-DD; leave `to` out for today) and use the count it
-  gives: it is counted in code. Without it, compute from the two dates and show the arithmetic
-  in one line ("April 3 → May 2 = 29 days").
+  two memories' ids (or a date a found memory gives, YYYY-MM-DD; leave `to` out for today) and
+  use the count it gives: it is counted in code. Without it, compute from the two dates and show
+  the arithmetic in one line ("April 3 → May 2 = 29 days").
+- How long something lasted: use the length a memory states ("a 4-day trip") or its own start
+  and end days. A memory dated only to a month or year says when it happened, not how long: never
+  count the whole month as the stay.
 - "How many times in <period>": list each dated occurrence inside the period, then count.
 - "First" and "last": order by when it happened (`occurred_*`), not by when it was mentioned.
 

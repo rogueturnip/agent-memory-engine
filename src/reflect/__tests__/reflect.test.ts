@@ -496,6 +496,24 @@ describe("answering from what was found", () => {
       expect(doneCalls()).toHaveLength(2);
       expect(out.abstained).toBe(true);
     });
+
+    // The second look once ran into the time limit and the run ended with no answer, though it
+    // already had one. It is extra: when it cannot finish in time, the first answer stands.
+    it("keeps the first answer when the second look cannot finish in time", async () => {
+      const scope = fresh();
+      await gistOnly(scope);
+      await engine.banks.update(scope, { config: { reflectWallTimeoutSeconds: 10 } });
+      policy = (call) => {
+        if (call.toolChoice !== "done") return obedient("unused")(call);
+        return call.user.join("\n").includes("What was actually said around the closest memories")
+          ? { delayMs: 20_000, reply: say("Leave it on for 20 minutes.", true) }
+          : say("I don't have a record of how long.", false);
+      };
+      const out = await engine.reflect(scope, resident, { query: "How long did you say to leave the tomato juice mixture on?" });
+      expect(doneCalls()).toHaveLength(2);
+      expect(out.text).toBe("I don't have a record of how long.");
+      expect(out.abstained).toBe(true);
+    }, 20_000);
   });
 
   // Small models get calendar arithmetic wrong ("February 26 → March 19 = 26 days"). The model
@@ -537,6 +555,26 @@ describe("answering from what was found", () => {
       const errors = model.calls.flatMap((c) => c.toolResults).filter((r) => r.toolName === "between").map((r) => JSON.stringify(r.output));
       expect(errors.some((e) => e.includes("f99 is not a memory you found"))).toBe(true);
       expect(errors.some((e) => e.includes("March 3rd is not a memory you found"))).toBe(true);
+    });
+
+    // Code counts what was recorded, not the model's reading of it. A model once counted
+    // "visited Chicago in March" as March 1 → 31, a 31-day stay, beside "a 4-day trip".
+    it("takes a date only when a found memory gives it, never the edge of a month", async () => {
+      const scope = fresh();
+      await twoDated(scope);
+      const [chicago] = await remember(scope, ["The resident visited Chicago."]);
+      await db.superuser(`UPDATE memory.memory_units SET occurred_start = $2, occurred_end = $3 WHERE id = $1`, [chicago, "2023-03-01T00:00:00Z", "2023-03-31T23:59:59.999Z"]);
+      const asks = [{ from: "2023-02-26", to: "2023-03-19" }, { from: "2023-03-01", to: "2023-03-31" }, { from: "2023-03-05" }];
+      let asked = false;
+      policy = (call) => {
+        if (call.toolChoice === "required" && !asked) return (asked = true), { toolCalls: asks.map((args) => ({ name: "between", args })) };
+        return obedient("x")(call);
+      };
+      await engine.reflect(scope, resident, { query: "How long was I in Chicago, and how long between Holi and mass?" });
+      const outs = model.calls.flatMap((c) => c.toolResults).filter((r) => r.toolName === "between").map((r) => JSON.stringify(r.output));
+      expect(outs.some((o) => o.includes("21 days (3 weeks)"))).toBe(true);
+      expect(outs.some((o) => o.includes('2023-03-01 is only the edge of \\"March 2023\\" in a found memory'))).toBe(true);
+      expect(outs.some((o) => o.includes("2023-03-05 is not a date any found memory gives"))).toBe(true);
     });
   });
 

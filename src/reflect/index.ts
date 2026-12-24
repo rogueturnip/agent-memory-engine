@@ -259,6 +259,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
   // backstop cuts a search still running when only the smallest reserve is left. A slow local
   // model once searched until the limit and the run ended with no answer at all.
   const limitMs = cfg.reflectWallTimeoutSeconds * 1000;
+  const began = Date.now();
   const pace = newPace(limitMs);
   const searchStop = new AbortController();
   const searchTimer = setTimeout(() => searchStop.abort(), limitMs * (1 - MIN_RESERVE));
@@ -418,18 +419,45 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     // ── the answer ──
     let payload: DonePayload | null = null;
     let path: ReflectResult["path"] = "closing";
-    let evidence = gatheredEvidence(state, presenter, now);
+    const evidence = gatheredEvidence(state, presenter, now);
     const closingSkills = deps.skills.resolve("reflector", skillCtx("closing")).preactivated;
+    const closingStarted = Date.now();
     if (!overBudget()) payload = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, directives, documentMode, temperature, signal: timeout.signal, usage });
     // Before "not recorded": read what was actually said around the closest memories, and answer
     // again from that. The fact keeps the gist; the detail asked for is often in the turn beside it.
-    if (payload && !payload.answerFound && state.evidence.size > 0 && !overBudget() && !timeout.signal.aborted) {
+    // The second look is extra: it runs only when another answer call fits in the time left, and
+    // if it cannot finish the first answer stands. It once ran into the limit and the run ended
+    // with no answer at all, though it already had one.
+    const lookUntil = began + limitMs * (1 - MIN_RESERVE);
+    const lookFits = () => Date.now() + (Date.now() - closingStarted) <= lookUntil;
+    if (payload && !payload.answerFound && state.evidence.size > 0 && !overBudget() && !timeout.signal.aborted && lookFits()) {
       const words = await wordsAroundFound({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, state });
       if (words) {
-        evidence = `${evidence}\n\nWhat was actually said around the closest memories (the detail asked for may be here, though the memories above leave it out):\n${words}`;
+        const lookStop = new AbortController();
+        const lookTimer = setTimeout(() => lookStop.abort(), Math.max(0, lookUntil - Date.now()));
+        const first = payload;
         loop.done = null;
-        const again = await closing(deps, { openingText, opening, evidence, state, loop, skills: closingSkills, directives, documentMode, temperature, signal: timeout.signal, usage });
-        if (again) payload = again;
+        try {
+          const again = await closing(deps, {
+            openingText,
+            opening,
+            evidence: `${evidence}\n\nWhat was actually said around the closest memories (the detail asked for may be here, though the memories above leave it out):\n${words}`,
+            state,
+            loop,
+            skills: closingSkills,
+            directives,
+            documentMode,
+            temperature,
+            signal: AbortSignal.any([timeout.signal, lookStop.signal]),
+            usage,
+          });
+          if (again) payload = again;
+        } catch (err) {
+          if (!lookStop.signal.aborted || timeout.signal.aborted) throw err;
+          payload = first;
+        } finally {
+          clearTimeout(lookTimer);
+        }
       }
     }
     let text: string;
