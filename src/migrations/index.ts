@@ -9,6 +9,8 @@ import { renderTemporalNeighbourIndex } from "./temporal-neighbour-index";
 import { renderPersonRights } from "./person-rights";
 import { renderTally } from "./tally";
 import { renderAppendOnlyFacts } from "./append-only-facts";
+import { renderIntegrityChain } from "./integrity-chain";
+import { renderSupersessionSaidAt } from "./supersession-said-at";
 
 export { renderBaseline, ALL_TABLES, TENANT_TABLES, VISIBLE_TABLES, ADDED_VISIBLE_TABLES, type BaselineOptions } from "./baseline";
 export { renderAdminOverview } from "./admin-overview";
@@ -40,6 +42,8 @@ export const MIGRATIONS: readonly { id: string; render(opts: BaselineOptions): s
   { id: "0009_temporal_neighbour_index", render: () => renderTemporalNeighbourIndex() },
   { id: "0010_tally", render: () => renderTally() },
   { id: "0011_append_only_facts", render: () => renderAppendOnlyFacts() },
+  { id: "0012_integrity_chain", render: () => renderIntegrityChain() },
+  { id: "0013_supersession_said_at", render: () => renderSupersessionSaidAt() },
 ];
 
 /** All migrations in order, as one script — what an empty database needs. */

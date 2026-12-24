@@ -74,8 +74,11 @@ export const TENANT_TABLES = [
 /** Tables later migrations add (each with per-row visibility). */
 export const ADDED_VISIBLE_TABLES = ["memory_supersessions"] as const;
 
+/** Tables later migrations add with tenant isolation only (no row visibility): the chain holds hashes and ids, never words. */
+export const ADDED_TENANT_TABLES = ["memory_chain"] as const;
+
 /** Every table in a fully migrated database. `memory_units_invalidated` is kept empty and closed (migration 11). */
-export const ALL_TABLES = [...TENANT_TABLES, ...VISIBLE_TABLES, ...ADDED_VISIBLE_TABLES] as const;
+export const ALL_TABLES = [...TENANT_TABLES, ...VISIBLE_TABLES, ...ADDED_VISIBLE_TABLES, ...ADDED_TENANT_TABLES] as const;
 
 export function renderBaseline(opts: BaselineOptions): string {
   const dims = opts.dimensions;

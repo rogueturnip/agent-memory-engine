@@ -2,6 +2,7 @@ import type { SqlPool, Tx } from "./db";
 import { withScope } from "./db";
 import { invalidInput, notFound } from "./errors";
 import { uuidv7 } from "./ids";
+import type { Chain } from "./integrity";
 import { supersede } from "./supersession";
 import { retireObservationsCiting } from "./consolidation/cascade";
 import { SYSTEM, canSee, visibilityFromRow, type Actor, type MemoryScope, type Visibility } from "./scope";
@@ -165,6 +166,7 @@ async function correctable(pool: SqlPool, scope: MemoryScope, curator: Curator, 
  */
 export async function correctFact(
   pool: SqlPool,
+  chain: Chain,
   scope: MemoryScope,
   curator: Curator,
   id: string,
@@ -177,7 +179,7 @@ export async function correctFact(
   if (said.factIds.length === 0) throw invalidInput("the statement says nothing to remember in the fact's place: say what is true instead");
   return withScope(pool, scope, SYSTEM, async (tx) => {
     const retired = (await retireObservationsCiting(tx, scope, [id])).observations.length;
-    const changed = await supersede(tx, scope, [id], { kind: "corrects", newIds: said.factIds, saidBy: actorId(curator), statement: words, documentId: said.documentId });
+    const changed = await supersede(tx, scope, chain, [id], { kind: "corrects", newIds: said.factIds, saidBy: actorId(curator), statement: words, documentId: said.documentId });
     // Superseded meanwhile by something else: the statement is still remembered, as a fact of its own.
     if (changed.length === 0) throw notFound("memory not found");
     await writeAuditRow(tx, scope, { action: "memory.correct", actorUserId: actorId(curator), visibility: before.visibility, request: { id, statement: words }, response: { before: before.text, factIds: said.factIds, retiredObservations: retired } });
@@ -186,12 +188,12 @@ export async function correctFact(
 }
 
 /** Retract a fact ("forget I said that"): it stops being current and stays as history. Forgetting it outright is `people.forget` or `documents.forget`. */
-export async function retractFact(pool: SqlPool, scope: MemoryScope, curator: Curator, id: string, statement: string): Promise<{ retracted: string; retiredObservations: number }> {
+export async function retractFact(pool: SqlPool, chain: Chain, scope: MemoryScope, curator: Curator, id: string, statement: string): Promise<{ retracted: string; retiredObservations: number }> {
   const words = statementOf(statement);
   const before = await correctable(pool, scope, curator, id);
   return withScope(pool, scope, SYSTEM, async (tx) => {
     const retired = (await retireObservationsCiting(tx, scope, [id])).observations.length;
-    const changed = await supersede(tx, scope, [id], { kind: "retracts", saidBy: actorId(curator), statement: words });
+    const changed = await supersede(tx, scope, chain, [id], { kind: "retracts", saidBy: actorId(curator), statement: words });
     if (changed.length === 0) throw notFound("memory not found");
     await writeAuditRow(tx, scope, { action: "memory.retract", actorUserId: actorId(curator), visibility: before.visibility, request: { id, statement: words }, response: { text: before.text, retiredObservations: retired } });
     return { retracted: id, retiredObservations: retired };

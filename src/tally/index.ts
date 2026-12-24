@@ -2,6 +2,7 @@ import type { Agent } from "@mastra/core/agent";
 import { withScope, type SqlPool } from "../db";
 import { invalidInput } from "../errors";
 import { formatDay } from "../recall/render";
+import { factAsOf } from "../recall/arms";
 import { analyzeQueryTime } from "../recall/temporal-query";
 import type { MemoryScope, Viewer } from "../scope";
 import type { Tally } from "./types";
@@ -32,6 +33,8 @@ export interface TallyRequest {
   terms?: string[];
   /** Today, for questions such as "in the last three months". Default: now. */
   asOf?: Date;
+  /** Count only what had been said by this moment, each fact as it stood then (recall's `knownAt`). */
+  knownAt?: Date;
   /** Most rows shown to the model, oldest first. Default 200. */
   maxRows?: number;
 }
@@ -77,25 +80,28 @@ export async function tally(deps: TallyDeps, scope: MemoryScope, viewer: Viewer,
   // ILIKE patterns with the caller's text escaped, so a term is matched as written.
   const patterns = terms.map((t) => `%${t.replace(/[\\%_]/g, (c) => `\\${c}`)}%`);
 
+  const pinned = request.knownAt ?? null;
   const found = await withScope(deps.pool, scope, viewer, async (tx) => {
     const { rows: found } = await tx.query<{ id: string; text: string; tally: Tally; at: Date | string | null }>(
       // A thing told as done cannot have happened after it was told: a later date is a slip in
       // what was said ("I just went to a workshop on March 15", said on February 26), and the
       // day it was said stands in for it, so a question about the months before is not misled.
       `WITH t AS (
-         SELECT id, text, tally,
-                CASE WHEN tally->>'status' = 'done' AND occurred_start > mentioned_at THEN mentioned_at
-                     ELSE coalesce(occurred_start, mentioned_at) END AS at
-           FROM memory.memory_units
-        WHERE tenant_id = $1 AND bank_id = $2 AND tally IS NOT NULL
+         SELECT u.id, u.text, u.tally,
+                CASE WHEN u.tally->>'status' = 'done' AND u.occurred_start > u.mentioned_at THEN u.mentioned_at
+                     ELSE coalesce(u.occurred_start, u.mentioned_at) END AS at
+           FROM memory.memory_units u
+        WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.tally IS NOT NULL
           AND (cardinality($3::text[]) = 0
-               OR tally->>'kind' ILIKE ANY ($3::text[]) OR tally->>'item' ILIKE ANY ($3::text[]) OR text ILIKE ANY ($3::text[]))
+               OR u.tally->>'kind' ILIKE ANY ($3::text[]) OR u.tally->>'item' ILIKE ANY ($3::text[]) OR u.text ILIKE ANY ($3::text[]))
+          AND ($5::timestamptz IS NULL OR ${factAsOf("u", "$5")})
        )
        SELECT id, text, tally, at FROM t ORDER BY at NULLS LAST, id LIMIT $4`,
-      [scope.tenantId, scope.bankId, patterns, max],
+      [scope.tenantId, scope.bankId, patterns, max, pinned?.toISOString() ?? null],
     );
     return found.map((r) => ({ id: r.id, text: r.text, tally: r.tally, at: r.at === null ? null : new Date(r.at).toISOString(), told: 1 }));
-  });
+    // As known at a moment, a fact superseded since is history now: read it, and let the moment decide.
+  }, { history: pinned !== null });
   const asOf = request.asOf ?? new Date();
   const window = analyzeQueryTime(request.question, asOf);
   const rows = inWindow(mergeRows(found), window === "none" ? null : window).sort((a, b) => (a.at ?? "~").localeCompare(b.at ?? "~"));

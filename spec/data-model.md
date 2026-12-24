@@ -281,7 +281,61 @@ INSERT, DELETE.
 | `said_by` | text | yes | Who said so |
 | `statement` | text | yes | Their words |
 | `document_id` | text | yes | The correction's own document, or the revised document |
-| `created_at` | timestamptz(3) | no | |
+| `said_at` | timestamptz(3) | yes | When the change was said: the turn's own date for a conversation retained later, else when it was stored. Migration 13; null on rows written before it, which read as `created_at` |
+| `created_at` | timestamptz(3) | no | When the row was stored |
+
+**As known at a moment** (`knownAt` on recall, tally and reflect). A fact stood at moment *t* when it
+was said by then (`coalesce(mentioned_at, created_at) <= t`) and no supersession of it was said
+by then (`coalesce(said_at, created_at) <= t`). Both clocks are when things were *said*, so a
+conversation imported later reads from when it took place. An observation stands at *t* when
+every fact in its `source_memory_ids` did: observations are rewritten in place, so one that took
+in a later fact has no earlier text to show.
+
+### 3.2a `memory_chain`: the hash chain  (NEW in 0.3.0, migration 12)
+
+The append-only trigger holds for every role, but a superuser can turn it off. The chain makes
+any change made that way show in `integrity.verify` (`src/integrity.ts`).
+
+One chain per bank. Tenant isolation only: an entry holds an id and hashes, never words.
+
+| Column | Type | Notes |
+|---|---|---|
+| `tenant_id`, `bank_id` | text | FK to `memory_banks`, cascade |
+| `seq` | bigint | 1, 2, 3… per bank; PK with tenant and bank |
+| `unit_id` | uuid | The fact |
+| `kind` | text | `insert` (the fact as written), `status` (superseded or retracted), `tombstone` (forgotten) |
+| `content_hash` | text | `insert`: H(canonical fixed columns). `status`: H(id ‖ status). `tombstone`: the fact's insert hash, or `unsealed` |
+| `keyed` | boolean | H was HMAC-SHA-256 under the host's key, not SHA-256 |
+| `hash` | text | H(previous hash ‖ seq ‖ kind ‖ unit_id ‖ content_hash ‖ keyed ‖ at) |
+| `at` | timestamptz(3) | |
+
+- The canonical text is the fixed columns of §3.2 in a fixed order, object keys sorted, times
+  as UTC text to the millisecond (read by Postgres, so no driver parsing touches a hash).
+- Written in the same transaction as the change, by the engine (which alone holds the key),
+  after `pg_advisory_xact_lock` on the bank, so two writers cannot fork the chain. Every write
+  path takes the chain as a required argument: retain, `supersede`, the forget paths, import.
+- `memory_rls` may SELECT, INSERT, DELETE; trigger `memory_chain_append_only` refuses any
+  UPDATE, and any DELETE unless `memory.forget_reason = 'bank'` (the bank's own deletion).
+- `memory_banks.integrity`: `unsealed` for banks that existed before migration 12, `sealed` for
+  banks created after. Only moves forward (trigger `memory_banks_integrity_forward`).
+  `integrity.seal(scope)` chains an unsealed bank's facts once, and does nothing in a sealed bank
+  (an unchained fact there was written around the engine; sealing it would bless it).
+
+`verify` replays the chain and reports: `broken` (the first entry whose hash does not follow,
+or a keyed chain that drops back to plain hashes), `changed` (content, status, or a forgotten
+fact back again), `missing` (recorded, gone, no tombstone), `unchained` (no entry, sealed bank),
+`unsealed`, `forgotten` (with dates), `needsKey`, and `head`. `ok` is true only for a sealed
+bank with none of these.
+
+**Archives (version 2)** carry the chain and the source bank's `integrity`. Import and clone
+replay it over the archive's own fact rows (the source scope put back, timestamps normalised to
+UTC text) with the same function `verify` uses, before the embedder runs or any row is written.
+Any mismatch refuses the archive. A version 1 archive, or one from an unsealed bank, needs
+`allowUnverified`, recorded in the audit; nothing overrides a mismatch. Facts are still embedded
+after insert (`UPDATE embedding`): the vector is bookkeeping, outside the hash and writable.
+
+Limit: without a key, someone who rewrites the whole chain from some
+entry on makes it consistent again; keep `head` outside the database, or use a key.
 
 ### 3.3 `memory_entities`  (PORT)
 

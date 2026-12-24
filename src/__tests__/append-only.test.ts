@@ -33,7 +33,7 @@ async function oneFact(scope: MemoryScope, text = "The gate code is 1234.") {
   return out.items[0]!.factIds[0]!;
 }
 const statuses = (scope: MemoryScope) =>
-  db.superuser<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY created_at`, [scope.tenantId]);
+  db.superuser<{ text: string; status: string }>(`SELECT text, status FROM memory.memory_units WHERE tenant_id = $1 AND fact_type <> 'observation' ORDER BY id`, [scope.tenantId]);
 
 beforeAll(async () => {
   db = await createTestDatabase();
@@ -156,9 +156,12 @@ describe("history", () => {
     const archive = await engine.transfer.export(from);
     const gone = { ...archive.tables.memory_units![0]!, id: "01900000-0000-7000-8000-00000000abcd", text: "Taken out.", invalidation_reason: "wrong", invalidated_at: "2026-01-02T00:00:00Z", entity_ids: null, causal_links: [] };
     delete (gone as Record<string, unknown>)["status"];
-    const legacy = { ...archive, tables: { ...archive.tables, memory_supersessions: [], memory_units_invalidated: [gone] } };
-    await engine.transfer.import(to, legacy);
-    expect(await statuses(to)).toEqual([
+    // As 0.2 exported it: version 1, no chain.
+    const legacy = { ...archive, version: 1, chain: undefined, integrity: undefined, tables: { ...archive.tables, memory_supersessions: [], memory_units_invalidated: [gone] } };
+    await expect(engine.transfer.import(to, legacy)).rejects.toThrow(/allowUnverified/);
+    expect((await engine.transfer.import(to, legacy, { allowUnverified: true })).verified).toBe(false);
+    // The archived fact's id is older than the kept one's: compare by text, not order.
+    expect((await statuses(to)).sort((x, y) => x.text.localeCompare(y.text))).toEqual([
       { text: "Kept.", status: "active" },
       { text: "Taken out.", status: "retracted" },
     ]);
@@ -191,5 +194,5 @@ describe("migration 11", () => {
     } finally {
       await pg.close();
     }
-  });
+  }, 60_000); // builds a database from every migration: slow on a busy machine
 });

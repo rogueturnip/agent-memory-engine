@@ -1,4 +1,5 @@
 import { withScope, type SqlPool } from "./db";
+import { chainForgotten, type Chain } from "./integrity";
 import { invalidInput } from "./errors";
 import { SYSTEM, assertScope, type MemoryScope } from "./scope";
 import { retireObservationsCiting } from "./consolidation/cascade";
@@ -41,7 +42,7 @@ export interface ForgetDocumentsResult {
 
 const MAX_DOCUMENTS = 500;
 
-export async function forgetDocuments(pool: SqlPool, scope: MemoryScope, documentIds: readonly string[]): Promise<ForgetDocumentsResult> {
+export async function forgetDocuments(pool: SqlPool, chain: Chain, scope: MemoryScope, documentIds: readonly string[]): Promise<ForgetDocumentsResult> {
   assertScope(scope);
   if (documentIds.length > MAX_DOCUMENTS) throw invalidInput(`at most ${MAX_DOCUMENTS} documents at once`);
   if (documentIds.some((id) => typeof id !== "string" || id.length === 0 || id.length > 300)) throw invalidInput("document ids must be non-empty strings");
@@ -65,8 +66,8 @@ export async function forgetDocuments(pool: SqlPool, scope: MemoryScope, documen
     );
     const running = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM memory.memory_operations WHERE ${queued} AND status = 'processing'`, base);
 
-    const { rows: units } = await tx.query<{ id: string }>(
-      `SELECT id FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = ANY ($3::text[]) FOR UPDATE`,
+    const { rows: units } = await tx.query<{ id: string; fact_type: string }>(
+      `SELECT id::text AS id, fact_type FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = ANY ($3::text[]) FOR UPDATE`,
       base,
     );
     const unitIds = units.map((u) => u.id);
@@ -78,6 +79,8 @@ export async function forgetDocuments(pool: SqlPool, scope: MemoryScope, documen
       : { rows: [] };
     const retired = await retireObservationsCiting(tx, scope, unitIds);
 
+    // Each fact forgotten leaves a tombstone in the chain: its hash, none of its words.
+    await chainForgotten(tx, scope, chain, units.filter((u) => u.fact_type !== "observation").map((u) => u.id));
     // Facts (current and history), chunks, links and mentions cascade from the document.
     const docs = await tx.query(`DELETE FROM memory.memory_documents WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::text[]) RETURNING id`, base);
     if (unitIds.length) {

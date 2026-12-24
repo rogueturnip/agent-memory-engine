@@ -1,5 +1,6 @@
 import type { Tx } from "./db";
 import type { MemoryScope } from "./scope";
+import { chainStatus, type Chain } from "./integrity";
 
 /**
  * How a fact stops being current (issue #7). Facts are append-only (migration 11): nothing ever
@@ -27,17 +28,22 @@ export interface Supersession {
   statement?: string | null;
   /** The conversation turn or document the change came from. */
   documentId?: string | null;
+  /** When it was said (the turn's own date, for a conversation retained later). Default: now. */
+  saidAt?: Date | null;
 }
 
 /** Mark the current facts among `oldIds` superseded (or retracted), and record why. Returns the ids changed. */
-export async function supersede(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Supersession): Promise<string[]> {
+export async function supersede(tx: Tx, scope: MemoryScope, chain: Chain, oldIds: readonly string[], s: Supersession): Promise<string[]> {
   if (oldIds.length === 0) return [];
   // The changed rows are history the moment they change, and history is hidden.
-  return withHistory(tx, () => mark(tx, scope, oldIds, s));
+  const changed = await withHistory(tx, () => mark(tx, scope, oldIds, s));
+  // Written down in the same transaction: a status no entry records shows in verify.
+  await chainStatus(tx, scope, chain, changed, s.kind === "retracts" ? "retracted" : "superseded");
+  return changed;
 }
 
 /** Run `fn` with history readable, then put the transaction back as it was. Visibility still applies. */
-async function withHistory<T>(tx: Tx, fn: () => Promise<T>): Promise<T> {
+export async function withHistory<T>(tx: Tx, fn: () => Promise<T>): Promise<T> {
   const was = (await tx.query<{ v: string }>(`SELECT coalesce(current_setting('memory.history', true), '') AS v`)).rows[0]?.v ?? "";
   await tx.query(`SELECT set_config('memory.history', 'on', true)`);
   try {
@@ -86,12 +92,12 @@ async function mark(tx: Tx, scope: MemoryScope, oldIds: readonly string[], s: Su
   const changed = rows.map((r) => r.id);
   if (changed.length === 0) return [];
   await tx.query(
-    `INSERT INTO memory.memory_supersessions (tenant_id, bank_id, id, old_id, new_id, kind, said_by, statement, document_id, visibility, audience, owner_user_id)
-     SELECT u.tenant_id, u.bank_id, gen_random_uuid(), u.id, n.id, $5, $6, $7, $8, u.visibility, u.audience, u.owner_user_id
+    `INSERT INTO memory.memory_supersessions (tenant_id, bank_id, id, old_id, new_id, kind, said_by, statement, document_id, said_at, visibility, audience, owner_user_id)
+     SELECT u.tenant_id, u.bank_id, gen_random_uuid(), u.id, n.id, $5, $6, $7, $8, coalesce($9::timestamptz, now()), u.visibility, u.audience, u.owner_user_id
        FROM memory.memory_units u
       CROSS JOIN unnest(CASE WHEN cardinality($4::uuid[]) = 0 THEN ARRAY[NULL::uuid] ELSE $4::uuid[] END) AS n(id)
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
-    [scope.tenantId, scope.bankId, changed, [...(s.newIds ?? [])], s.kind, s.saidBy ?? null, s.statement ?? null, s.documentId ?? null],
+    [scope.tenantId, scope.bankId, changed, [...(s.newIds ?? [])], s.kind, s.saidBy ?? null, s.statement ?? null, s.documentId ?? null, s.saidAt?.toISOString() ?? null],
   );
   return changed;
 }

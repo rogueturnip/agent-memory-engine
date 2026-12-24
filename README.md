@@ -185,7 +185,7 @@ migration pipeline**, like any other migration, before the engine is used.
 
 Everything lives in one schema, `memory`, so it never collides with your tables.
 
-- **19 tables** (`memory.memory_units`, `memory.memory_documents`, `memory.memory_links`, …). Every
+- **21 tables** (`memory.memory_units`, `memory.memory_documents`, `memory.memory_links`, …). Every
   one leads its primary key with `tenant_id`, every foreign key carries `tenant_id`, and row-level
   security is **enabled and forced** on all of them.
 - **A role, `memory_rls`**: `NOLOGIN NOBYPASSRLS`. Every engine transaction switches to it with
@@ -203,7 +203,9 @@ import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
 
 MIGRATIONS.map((m) => m.id);
 // ["0001_baseline", "0002_admin_overview", "0003_person_rights", "0004_consolidation",
-//  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps"]
+//  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps",
+//  "0008_document_origin", "0009_temporal_neighbour_index", "0010_tally",
+//  "0011_append_only_facts", "0012_integrity_chain", "0013_supersession_said_at"]
 ```
 
 Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
@@ -757,6 +759,15 @@ fact is simply stored. A value that changed over time ("my new personal best is 
 correction: it is a new fact with its own date. Recall shows a correction with what it replaced.
 Pass `corrections: "off"` to `retain` to store what was said and nothing more.
 
+Because nothing is rewritten, memory can be read **as known at any moment**: what the engine
+knew then. Pass `knownAt` to `recall`, `tally` or `reflect`. Only facts said by then count, each
+as it stood then: a fact corrected later is current again, and one corrected by then is not. It
+goes by when things were said, not when they were stored, so a conversation imported today still
+counts from when it took place. An observation counts only when every fact it was built from
+stood then, and reflect leaves out a knowledge page refreshed after the moment. `knownAt` is
+separate from `asOf` (reflect's and tally's "today") on purpose: a "now" a little behind the
+clock must never hide what was just said.
+
 `memory.curation` is how a person or an admin says so, without SQL. Every change is audited and
 flows into what was derived from it (observations built on the fact are rebuilt):
 
@@ -774,8 +785,41 @@ type, visibility, owner, tags…), lets its status only move forward (`active` �
 which are derived, stay rewritable.
 
 > **Upgrading from 0.2.** `edit`, `invalidate` and `revert` are gone: use `correct` and `retract`.
-> Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason;
-> an archive exported from 0.2 imports the same way.
+> Migration 11 turns facts in the old curation archive into retracted facts, keeping the reason.
+> An archive exported from 0.2 converts the same way; since it carries no hash chain, importing it
+> needs `allowUnverified: true` (see below).
+
+## Proving nothing changed
+
+Every fact's life is written into a hash chain, one per bank: as it was written, when it was
+superseded or retracted, and when it was forgotten. The chain holds ids and hashes, never words.
+`memory.integrity.verify(scope)` replays it against the facts as they are now, and reports
+anything changed, deleted or added around the engine, even by a superuser with the database's
+triggers turned off.
+
+```ts
+const memory = createMemoryEngine({ /* … */, integrity: { key: process.env.MEMORY_INTEGRITY_KEY } });
+const report = await memory.integrity.verify(scope);
+if (!report.ok) console.warn(report.changed, report.missing, report.unchained, report.broken);
+```
+
+With a `key`, every entry is an HMAC under it, so nobody without the key can forge one that
+verifies. Keep it outside the database, and pass the same one every time. Without a key the chain
+still shows tampering, unless the whole chain after some point is rewritten too; keep
+`report.head` somewhere else to catch that.
+
+A bank's archive (`memory.transfer.export`) carries its chain, and `transfer.import` and
+`transfer.clone` replay it before writing anything. An archive edited after export (a fact's
+words, its status, a fact added or taken out, an entry changed) is refused whole. A chain keyed
+under another key reads as broken, so import with the key it was exported under. The target bank
+starts a chain of its own. An archive with nothing to check it by (exported before 0.3.0, or
+from a bank not sealed yet) needs `{ allowUnverified: true }`, which the audit records. No flag
+lets through an archive that fails its check.
+
+> **Upgrading from 0.2.** Migration 12 marks existing banks unsealed: their facts have no chain
+> yet, and `verify` reports them as `unsealed`, not tampered. Call
+> `memory.integrity.seal(scope)` once per bank after migrating. Banks created after migration 12
+> start sealed.
 
 ## Testing your integration
 

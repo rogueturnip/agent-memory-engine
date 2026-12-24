@@ -1,4 +1,5 @@
 export { createMemoryEngine, type EngineLogger, type MemoryEngine, type MemoryEngineOptions, type TenantMemoryOverview } from "./engine";
+export type { IntegrityOptions, VerifyReport } from "./integrity";
 export { MemoryError, type MemoryErrorCode } from "./errors";
 export {
   SYSTEM,

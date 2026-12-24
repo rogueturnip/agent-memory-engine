@@ -5,6 +5,7 @@ import { retireObservationsCiting } from "../consolidation/cascade";
 import { withScope, type SqlPool } from "../db";
 import { runSemanticAndBm25, tokenizeQuery, tsqueryText, vectorLiteral } from "../recall/arms";
 import { SYSTEM, type Actor, type MemoryScope } from "../scope";
+import type { Chain } from "../integrity";
 import { supersede } from "../supersession";
 import type { ExtractionUsage } from "./extract";
 
@@ -36,6 +37,8 @@ export interface TakeBack {
   /** The fact that says so: for a correction, it is what is true instead. */
   factId: string;
   documentId: string;
+  /** When it was said: the turn's own date, so a conversation retained later reads right (`knownAt`). */
+  saidAt: Date | null;
 }
 
 export interface CorrectionDeps {
@@ -44,6 +47,8 @@ export interface CorrectionDeps {
   skills: readonly InlineSkill[];
   embed(texts: string[]): Promise<number[][]>;
   textSearchConfig: string;
+  /** The bank's hash chain: a supersession is recorded in it, in the same transaction. */
+  chain: Chain;
 }
 
 export interface Candidate {
@@ -127,12 +132,13 @@ export async function applyTakeBacks(
     if (ids.length === 0) continue;
     changed += await withScope(deps.pool, scope, SYSTEM, async (tx) => {
       await retireObservationsCiting(tx, scope, ids);
-      const done = await supersede(tx, scope, ids, {
+      const done = await supersede(tx, scope, deps.chain, ids, {
         kind: t.kind,
         newIds: t.kind === "corrects" ? [t.factId] : [],
         saidBy,
         statement: t.claim,
         documentId: t.documentId,
+        saidAt: t.saidAt,
       });
       return done.length;
     });
