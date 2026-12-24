@@ -120,6 +120,12 @@ export interface RecallFact {
   sourceFactIds?: string[];
   /** Only with `include.history`, on a fact that is no longer current: `superseded` or `retracted`. */
   status?: "superseded" | "retracted";
+  /**
+   * What this fact replaced, when it is a correction someone said ("actually it's Denver, not
+   * Boulder"): the earlier fact and the words that corrected it. Lets a question about the
+   * previous value be answered without reading history.
+   */
+  earlier?: { text: string; statement: string | null }[];
   scores: RecallScores;
 }
 

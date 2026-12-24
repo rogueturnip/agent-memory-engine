@@ -293,6 +293,32 @@ Plain text splits near the midpoint, searching ±20 % of the length for the last
   characters) and remap causal relations around the gaps; a relation to a rejected fact is dropped.
 - An item-level `fact_type` override, when given, replaces every fact's type.
 
+### 9.8 Corrections said in conversation (NEW in 0.3.0, issue #7)
+
+Extraction marks a fact that takes back something the person said before: `corrects` (they say
+what is true instead) or `retracts` (they only withdraw it), with the claim in their words
+(skill `memory-fact-extraction` v4). A value that changed over time is not a correction and is
+never marked: the old fact was true when said. The assistant's own words never take anything
+back.
+
+After every document of the request is written (`src/retain/corrections.ts`), for each mark:
+
+1. Candidates: the 5 current facts nearest the claim, semantic (floor 0.3) and BM25 fused by
+   reciprocal rank, read **as the speaker**, so only facts they can see are shown. Facts written
+   by the same request are never candidates.
+2. One call (job `corrector`, skill `correction-target`, temperature 0) picks the candidates the
+   claim states, by the ids it was shown (`m1`…), or none. An unparsable reply, an id it was not
+   shown, or a failed call picks none.
+3. What is picked is superseded (`corrects`, the marked fact in its place) or retracted, with the
+   speaker as `said_by` and the claim as `statement`; observations citing it are retired.
+
+Picking none stores the new fact and changes nothing else. `corrections: "off"` on the request
+skips this (`curation.correct` uses it: it already says which fact is meant).
+
+Recall returns a correction with what it replaced (`RecallFact.earlier`), read as the viewer,
+and renders it beside the current value, so a question about the earlier value is answered
+without reading history.
+
 ## 10. Embedding text
 
 The embedded string differs from the stored text: `fact_text`, then — if a date exists

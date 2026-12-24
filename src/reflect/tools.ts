@@ -119,6 +119,8 @@ function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string
   return prune({
     id: alias,
     text: f.text,
+    // A correction someone said, with what it replaced: "the previous value" stays answerable.
+    corrects: f.earlier?.length ? f.earlier.map((e) => e.text) : null,
     // The person's own words are facts about their life; the assistant's are its suggestions.
     said_by: f.speaker ? SAID_BY[f.speaker] : null,
     context: f.context,

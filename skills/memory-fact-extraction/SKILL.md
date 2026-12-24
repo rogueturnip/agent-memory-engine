@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 3
+  version: 4
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -71,6 +71,23 @@ When several sentences describe one thing, write ONE fact that holds all of it.
     it would be counted again on top of each one. Give a tally only to each single thing.
   - Leave `tally` out of every other fact: states, preferences, and anything the assistant said.
 
+## When the person takes something back
+
+Only when the person themselves says something they said before was wrong, or asks you to
+forget it, mark that fact. Name what they take back, in their words, as a short claim:
+
+- `corrects`: they say what is true instead. "Actually it's Denver, not Boulder" → a fact
+  "The user lives in Denver." with `"corrects": "the user lives in Boulder"`. "Sorry, the
+  meeting is Thursday, I said Tuesday" → `"corrects": "the meeting is on Tuesday"`.
+- `retracts`: they only withdraw it. "Forget what I said about the gate code" → a fact
+  "The user asked to forget what they said about the gate code." with
+  `"retracts": "the gate code"`.
+
+Never mark a fact that merely changed over time: "I moved to Denver last month" or "my new
+personal best is 25:50" are new facts with their own dates, not corrections, because the old
+ones were true when said. Never mark what the assistant said. Leave both keys out of every
+other fact.
+
 ## Language
 
 Write in the language and script of the input. Never translate. Keep names, identifiers,
@@ -90,7 +107,8 @@ Reply with exactly one JSON object and nothing else:
 {"facts": [{"what": "...", "when": "...", "where": "...", "who": "...", "why": "...",
   "fact_kind": "event", "occurred_start": "2026-05-01", "occurred_end": "2026-05-01",
   "fact_type": "world", "entities": ["..."], "causal_relations": [],
-  "tally": {"kind": "purchase", "item": "...", "status": "done", "amount": 600, "unit": "USD"}}]}
+  "tally": {"kind": "purchase", "item": "...", "status": "done", "amount": 600, "unit": "USD"},
+  "corrects": "..."}]}
 ```
 
 An empty chunk, or one with nothing worth keeping, is `{"facts": []}` — that is a valid answer.

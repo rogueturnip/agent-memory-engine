@@ -1,4 +1,5 @@
 import { withScope, type SqlPool, type Tx } from "../db";
+import { earlierVersions } from "../supersession";
 import { invalidInput, notFound } from "../errors";
 import { assertViewer, assertVisibility, type MemoryScope, type Viewer } from "../scope";
 import { truncateToTokens } from "../tokens";
@@ -143,8 +144,10 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
     [scope.tenantId, scope.bankId, ids],
   );
+  const earlier = await earlierVersions(tx, scope, rows.map((r) => r.id));
   for (const r of rows) {
     out.set(r.id, {
+      ...(earlier.has(r.id) ? { earlier: earlier.get(r.id)! } : {}),
       id: r.id,
       factType: r.fact_type,
       text: r.text,
@@ -196,6 +199,7 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     origins: [],
     ...(p.factType === "observation" ? { proofCount: p.proofCount ?? 1 } : {}),
     ...(p.status && p.status !== "active" ? { status: p.status } : {}),
+    ...(p.earlier?.length ? { earlier: p.earlier } : {}),
     scores,
   };
 }
