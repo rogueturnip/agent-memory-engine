@@ -1,8 +1,8 @@
 ---
 name: directive-compliance
-description: How to obey the memory's directives — silently in the answer, explicitly in the compliance note.
+description: How to obey the memory's directives — silently, in every answer.
 metadata:
-  version: 1
+  version: 2
 ---
 
 This memory has **directives**: rules its owners set for every answer. They are listed,
@@ -14,8 +14,7 @@ numbered, in the request between clear delimiters.
   directive says never to name residents, you do not name residents — even when every
   retrieved fact is full of names. Describe them another way ("the owner of the corner unit").
 - A directive outranks the default rule about which language to answer in.
-- In `done`, fill `directive_compliance` with one line per directive, by number, saying how
-  the answer complies.
+- Before you write, check the answer against each directive by number.
 
 ## Situations
 

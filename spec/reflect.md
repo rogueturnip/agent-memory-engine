@@ -20,8 +20,9 @@ mental-model refresh), `apply_all_directives`, and the bank's `llm_output_langua
 **Result:** `text` (markdown), `document` (structured sections when in document mode),
 `based_on` (§10), `structured_output` and `structured_output_error`, `directives_applied`,
 token `usage`, `tool_trace` (raw outputs, never aliased), `llm_trace`, `iterations`, and
-`abstained`: true when the model's final word was that memory does not hold the answer (`done`'s
-`answer_found` false, or `answer_ready`'s when synthesis wrote the text). The text is then a
+`abstained`: true when the model's final word was that memory does not hold the answer (the
+closing's last line `ANSWER FOUND: no`, or `answer_ready`'s flag when the closing gave no such
+line or synthesis wrote the text). The text is then a
 "not recorded" reply, which a host can show differently or decline to cache.
 
 **A run that produces no answer is an error, never a placeholder string.** A placeholder reads
@@ -43,7 +44,6 @@ not given.
 | `count` | The host gave reflect the ledger (`engine.reflect` does) and the viewer can see at least one fact with a tally | `question` | The ledger's working for the question (`engine.tally`: rows merged and counted in code, the total per unit), or a line saying nothing recorded counts. The answer step reads it above the memories |
 | `between` | Always | `from`, optional `to`: a found memory's id (its occurred date, else when it was said) or a date `YYYY-MM-DD` that a found memory gives (an exact occurred day, or the day it was said); no `to` is the asking date | The gap counted in code: days, whole weeks and calendar months with what is left over, and the count including both days ("Sun, Feb 26, 2023 → Sun, Mar 19, 2023: 21 days (3 weeks); 22 counting both days"). A month- or year-only date is flagged approximate. An id no search returned, a non-date, or a date no found memory gives is an error back to the model; the edge of a month- or year-only range is refused by name ("2023-03-01 is only the edge of \"March 2023\""), since it says when, not how long: a model counted "in March" as a 31-day stay beside "a 4-day trip". The answer step reads it above the memories. Small models get calendar arithmetic wrong; the model picks, code counts, as with `count` |
 | `answer_ready` | The closing step writes the answer (§6) | `answer_found: boolean` | A stop signal only |
-| `done` | Always | `answer` (markdown) **or** `document` (`{sections:[{heading, level, blocks[]}]}`), `answer_found`, `memory_ids[]`, `observation_ids[]`, `mental_model_ids[]`, plus `directive_compliance` when directives apply | The final answer |
 
 **Argument handling:**
 - Every token argument is clamped to `[1000, ceiling]`. The ceiling is `min(16000,
@@ -91,7 +91,7 @@ stops with an unusable prose answer.
 
 ## 5. Search-first and negative-answer gates
 
-- **Search first:** `done` or `answer_ready` before any retrieval tool has returned a non-error
+- **Search first:** `answer_ready` before any retrieval tool has returned a non-error
   result is refused with an error tool result, and the loop continues. A search that ran and
   found nothing counts as searched.
 - **Negative answers need recall:** if `answer_found` is explicitly false (the string `"false"`
@@ -102,8 +102,11 @@ stops with an unusable prose answer.
 
 ## 6. Closing paths
 
-When the model signals it is ready (`answer_ready`, or `done` in agent mode), the answer is
-written by a **closing call**, not taken from the free turn.
+When the model signals it is ready (`answer_ready`), the answer is written by a **closing
+call**, not taken from the free turn. The answer is never written inside a tool call: it once
+was (a `done` tool), and a small local model sometimes broke the JSON arguments (a stray brace,
+a zero byte), so the provider refused the call and the answer cost a re-ask. Searching stays tool
+calls: they are short and rarely break.
 
 **What the answer is written from.** Not the log of tool calls: every fact and observation any
 search returned is gathered once, and the closing and synthesis calls read them as a one-pass
@@ -129,12 +132,19 @@ answer call, as long as the first took, still fits before the time kept for the 
 `MIN_RESERVE`, 20%, of the limit). If it has not finished by then it is cancelled and the first
 answer stands: a second look never costs the run the answer it already had.
 
-1. **Closing `done`:** append a user turn asking for the final answer now, restating the
-   question, the length target and the answer instructions, with tool choice named `done`, on
-   the same conversation prefix. A document that fails schema validation is fed back once with
-   the field errors. A second failure fails the run. It never falls back to prose in document
-   mode.
-2. **Forced synthesis** (no tools) runs when the provider will not produce the `done` call; after
+1. **Closing, as plain text:** one call with no tools, asking for the final answer now,
+   restating the question, the length target and the answer instructions, after the opening
+   prompt. Everything else comes from the text or from code:
+   - **citations**: the aliases written in it (`[f3]`), per kind (§8);
+   - **answer found**: its last line, `ANSWER FOUND: yes` or `no`, which is cut from the answer.
+     With no such line, `answer_ready`'s flag stands, and a missing flag reads as found;
+   - **document mode**: one section per markdown heading (its level from the `#`s), one block
+     per paragraph. No headings, text before the first heading, or a heading with nothing under
+     it is fed back once; a second failure fails the run. It never falls back to prose in
+     document mode.
+
+   An empty reply is asked once more, then synthesis writes the answer.
+2. **Forced synthesis** (no tools) runs when the closing comes back empty twice; after
    compaction; when the context budget is exceeded; when the provider reports a context
    overflow; or on the last iteration after compaction. The last iteration without compaction
    takes path 1.
@@ -158,14 +168,6 @@ answer stands: a second look never costs the run the answer it already had.
 oldest tool-result contents with a fixed placeholder until the call fits. The full results stay
 in the history used for synthesis. Once compacted, the answer must come from forced synthesis.
 
-**`done` payload robustness:**
-- A payload the provider could not parse is decoded and JSON-repaired, but only when the finish
-  reason says the generation completed.
-- A double-encoded `document` is decoded again.
-- A bare section array is wrapped.
-- A non-document `document` is refused with a re-ask.
-- An empty answer raises.
-
 ## 7. Length rewrite
 
 When `max_tokens` is set and the answer exceeds it (by token count), run one rewrite call
@@ -180,7 +182,8 @@ The **presenter** is per-run state:
   `p<n>` for pages, `c<n>` for chunks.
 - Aliases in tool arguments are mapped back to real ids, as exact whole values only; `query` and
   `reason` are never touched.
-- Aliases inside `answer` and `document` prose are swapped for real ids.
+- Aliases inside the answer and document prose are swapped for real ids, or removed when the
+  answer is for a person to read (the default).
 - Timestamps are shortened to minute precision in UTC.
 - `occurred_end` is dropped when it equals the start, and a list's constant type field is
   dropped.
@@ -191,7 +194,9 @@ The **presenter** is per-run state:
 - After the rewrite, any UUID in the answer the model never saw is replaced with
   `[unverified id]`.
 
-**Citations:** the `done` id arrays are intersected with the ids actually retrieved, per kind:
+**Citations:** the aliases written in the answer, on any path (closing or synthesis), resolved
+and intersected with the ids actually retrieved, per kind (an answer that names none cites
+everything retrieved):
 - facts from `recall` and `expand`;
 - observations from `search_observations`;
 - pages from search or read.
@@ -261,18 +266,17 @@ CRUD per bank. Listing is ordered by priority desc, then created_at desc, then i
 - A mandatory-rules block near the top of the reasoning prompt, and a numbered reminder at its
   end.
 - Both again in the forced-synthesis system prompt.
-- `done` gains a required `directive_compliance` string in which the model states, per directive,
-  how the answer complies.
+- The closing reads both, since it follows the opening prompt.
 - The answer itself must never discuss directives.
 
-Code does not check the compliance text (**UNVERIFIED**: no validator was found). It is a forcing
-function on the model, and it is recorded in the trace.
+There is no compliance note. One was once required in `done`, but nothing read it, and it was
+JSON a small model could break.
 
 ## 14. Output language
 
 If `llm_output_language` is set, the default "answer in the question's language" rule is
 **removed** and a directive to write only in that language goes **last in the user message**
-(and on the `done` tool description). It must not go in the system prompt, where later content
+(the closing's too). It must not go in the system prompt, where later content
 outranks it.
 
 ## 15. LATER: decision-orchestrated variant
@@ -307,7 +311,7 @@ false negatives.
 - Never report absence until `recall` has run with the key terms verbatim (names, ids, codes).
 - Depth by budget: `low` keeps the answer short but still descends when the answer is not
   stated; `high` searches every layer with variations and expands important facts.
-- Signal readiness with `answer_ready` (or `done`), and never write the answer as prose.
+- Signal readiness with `answer_ready`, and never write the answer as prose while searching.
 
 **Must never:** call tools that were not offered; answer before searching; treat an
 unsearched layer as evidence of absence.
@@ -346,7 +350,8 @@ honest uncertainty.
   already counted). Show the derivation when resolving a conflict or doing arithmetic.
 - An unresolvable inconsistency is stated, with the conflicting facts named and a range or
   conditional given. This counts as success.
-- Ids go in the `done` arrays, never in the text (unless the question asks for them).
+- Ids go in brackets where they are used (`[f3]`); they are taken out before a person reads the
+  answer, and kept as its sources.
 - The answer is complete and non-conversational: no follow-up offers or questions.
 
 **Must never:** invent entities or ids; average conflicting values; call a derived value
@@ -381,13 +386,13 @@ vendor said they'd try to come Tuesday".
 
 ### 16.5 `answer-as-document` (mental-model refresh)
 
-**Must achieve:** emit `done.document` as a `sections` array. Each section has a heading without
-`#`, a level (default 2), and one block per paragraph, list, table or code fence. Keep full
-detail, and prefer more blocks to summarising.
+**Must achieve:** write the page as markdown, each section starting with a heading (`##`, `###`
+for a subsection), one paragraph, list, table or code fence per block. Keep full detail, and
+prefer more blocks to summarising.
 
-**Never:** write a markdown document, put a heading in a block, or emit a bare section.
+**Never:** write text before the first heading, leave a heading empty, or wrap the page in JSON.
 
-**Failure modes:** a bare section object; terse output.
+**Failure modes:** a page with no headings; terse output.
 
 ### 16.6 On-demand skills (loaded through `skill_search`)
 
