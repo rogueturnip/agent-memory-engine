@@ -293,13 +293,18 @@ Plain text splits near the midpoint, searching ±20 % of the length for the last
   characters) and remap causal relations around the gaps; a relation to a rejected fact is dropped.
 - An item-level `fact_type` override, when given, replaces every fact's type.
 
-### 9.8 Corrections said in conversation (NEW in 0.3.0, issue #7)
+### 9.8 Corrections and changed values said in conversation (NEW in 0.3.0, issues #7 and #8)
 
-Extraction marks a fact that takes back something the person said before: `corrects` (they say
-what is true instead) or `retracts` (they only withdraw it), with the claim in their words
-(skill `memory-fact-extraction` v4). A value that changed over time is not a correction and is
-never marked: the old fact was true when said. The assistant's own words never take anything
-back.
+Extraction marks a fact that replaces something the person said before (skill
+`memory-fact-extraction` v5), with the claim in their words:
+
+- `corrects`: they say what is true instead. The old fact was never true.
+- `retracts`: they only withdraw it.
+- `updates`: a value that changed over time ("I moved to Denver", "my new personal best is
+  25:50"). The old fact was true, until the new one took effect. Only for a state with one value
+  at a time, never for something that happened.
+
+The assistant's own words never replace anything.
 
 After every document of the request is written (`src/retain/corrections.ts`), for each mark:
 
@@ -309,15 +314,22 @@ After every document of the request is written (`src/retain/corrections.ts`), fo
 2. One call (job `corrector`, skill `correction-target`, temperature 0) picks the candidates the
    claim states, by the ids it was shown (`m1`…), or none. An unparsable reply, an id it was not
    shown, or a failed call picks none.
-3. What is picked is superseded (`corrects`, the marked fact in its place) or retracted, with the
-   speaker as `said_by` and the claim as `statement`; observations citing it are retired.
+3. What is picked is superseded (`corrects` or `updates`, the marked fact in its place) or
+   retracted, with the speaker as `said_by`, the claim as `statement` and the turn's own date as
+   `said_at`; observations citing it are retired.
+
+For an `updates`, a fact with a tally that is not a stated total is never a candidate: a thing that
+happened (a purchase, a trip) stays, whatever the model would pick.
 
 Picking none stores the new fact and changes nothing else. `corrections: "off"` on the request
 skips this (`curation.correct` uses it: it already says which fact is meant).
 
-Recall returns a correction with what it replaced (`RecallFact.earlier`), read as the viewer,
-and renders it beside the current value, so a question about the earlier value is answered
-without reading history.
+Recall returns a current fact with everything it replaced (`RecallFact.earlier`), oldest first,
+following each link back (Austin ← Denver ← Boston, at most 10), read as the viewer. An update
+carries `until`: when the fact after it took effect, its event date, else when it was said. That
+end is derived, never written onto the old fact. It renders beside the current value ("(before
+this: "The user lives in Boston." until Thu, Jun 1, 2023)"), so "where did I live before
+Denver?" and "what was my previous best?" are answered without reading history.
 
 ## 10. Embedding text
 
