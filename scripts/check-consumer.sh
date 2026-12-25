@@ -20,5 +20,5 @@ JSON
 npm install --silent --no-audit --no-fund "./$tarball" @mastra/core ai @electric-sql/pglite@^0.5.10 @electric-sql/pglite-pgvector@^0.0.11 \
   @ai-sdk/anthropic @ai-sdk/openai @ai-sdk/amazon-bedrock @openrouter/ai-sdk-provider typescript @types/node >/dev/null
 npx tsc -p tsconfig.json
-echo "consumer types ok: Anthropic, OpenAI, Bedrock, OpenRouter, AI Gateway and router ids"
+echo "consumer types ok: Anthropic, OpenAI, Bedrock, OpenRouter, AI Gateway, router ids and the local embedder"
 node --experimental-strip-types --no-warnings smoke.ts
