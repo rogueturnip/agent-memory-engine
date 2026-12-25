@@ -442,6 +442,53 @@ A local model is slower than a hosted one, so serve one request at a time per mo
 lift `fetch`'s 300-second limit (see Troubleshooting). How well a 26B model on a laptop does is
 in [How well it remembers](#how-well-it-remembers).
 
+### Embeddings in the same process
+
+`localEmbedder` runs EmbeddingGemma-300M inside your process with transformers.js, with no key,
+no model server and no per-call cost. It works where Ollama can't, on Vercel Functions and AWS
+Lambda included. Install its optional peer dependency next to the package:
+
+```sh
+npm install @huggingface/transformers
+```
+
+```ts
+import { localEmbedder } from "@rogueturnip/agent-memory-engine/embedders/local";
+
+const embedder = localEmbedder(); // EmbeddingGemma, full precision, 768 dimensions
+export const memory = createMemoryEngine({
+  pool,
+  models: { extractor: "anthropic/claude-haiku-5-5" },
+  embed: embedder.embed,
+  embedQuery: embedder.embedQuery,
+  jobs,
+});
+// and render the baseline with dimensions: embedder.dimensions
+```
+
+Pick the precision before the first deploy. Measured on an Apple M-series laptop:
+
+| `precision` | Model files | Same vectors as Ollama's `embeddinggemma`? | Load, files cached | 32 texts |
+|---|---|---|---|---|
+| `fp32` (default) | 1.2 GB | Yes (cosine 1.0000) | 2.2 s | 0.2 s |
+| `q8` | 310 MB | Close (cosine 0.994) | 0.7 s | 0.7 s |
+| `q4` | 200 MB | Not measured | 6.1 s | 0.5 s |
+
+- **`fp32` is what the published local results used.** They embedded through Ollama, and
+  Ollama's copy gives the same vectors, so they describe this embedder exactly.
+- **One store, one model and one precision.** Vectors from `q8` and `fp32` are close but not
+  equal, so changing `precision`, `dimensions`, `prompts` or the model later means re-embedding
+  every row.
+- **`dimensions`** cuts vectors to 512, 256 or 128 (EmbeddingGemma is trained for it), for
+  smaller tables at some cost in recall.
+- **On serverless,** the model files download on the first call (or on `embedder.load()`), into
+  `cacheDir`; point it at `/tmp`. The files don't fit in a 250 MB function bundle, so the first
+  request on a new instance downloads them. Keep instances warm, or ship them in a container
+  image (Lambda allows 10 GB) and set `cacheDir` to where they are. transformers.js keeps
+  `cacheDir` for the whole process.
+- **`prompts: true`** adds the query and document prompts EmbeddingGemma was trained with. It's
+  off by default because the published results embedded text as it is.
+
 - **A router id string** such as `"anthropic/claude-haiku-5-5"` makes Mastra resolve the
   provider and read that provider's key from your process environment. Pass a model object
   instead when keys come from a secret manager, or when you need several accounts.

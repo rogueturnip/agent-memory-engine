@@ -6,6 +6,7 @@ export default defineConfig({
     index: "src/index.ts",
     "migrations/index": "src/migrations/index.ts",
     "mastra/index": "src/mastra/index.ts",
+    "embedders/local": "src/embedders/local.ts",
     "testing/index": "src/testing/index.ts",
     "testing/models": "src/testing/models.ts",
   },
