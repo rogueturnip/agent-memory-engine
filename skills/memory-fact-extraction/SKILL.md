@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 6
+  version: 7
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -83,6 +83,11 @@ When several sentences describe one thing, write ONE fact that holds all of it.
     knows which later things add to it.
   - Leave `tally` out of every other fact: states other than a total they have, preferences,
     and anything the assistant said.
+- `inferred`: `true` when the fact is your own conclusion rather than something said. "I work
+  nights at the hospital" gives "The user works night shifts at a hospital." (said); "The user
+  is often tired." would be your conclusion: mark it `"inferred": true`, so it is never
+  repeated back as their words. A fact that rewords what was said, resolves a date or names
+  who a pronoun meant is still said: leave `inferred` out of it.
 
 ## When something said before no longer holds
 
@@ -129,7 +134,7 @@ Reply with exactly one JSON object and nothing else:
   "fact_kind": "event", "occurred_start": "2026-05-01", "occurred_end": "2026-05-01",
   "fact_type": "world", "entities": ["..."], "causal_relations": [],
   "tally": {"kind": "purchase", "item": "...", "status": "done", "amount": 600, "unit": "USD"},
-  "corrects": "..."}]}
+  "inferred": true, "corrects": "..."}]}
 ```
 
 An empty chunk, or one with nothing worth keeping, is `{"facts": []}` — that is a valid answer.

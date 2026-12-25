@@ -206,7 +206,7 @@ MIGRATIONS.map((m) => m.id);
 //  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps",
 //  "0008_document_origin", "0009_temporal_neighbour_index", "0010_tally",
 //  "0011_append_only_facts", "0012_integrity_chain", "0013_supersession_said_at",
-//  "0014_supersession_updates"]
+//  "0014_supersession_updates", "0015_fact_inferred"]
 ```
 
 Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
@@ -678,6 +678,11 @@ name, number and date exactly as remembered. They say "your lease says…" for a
 told me in May…" for a conversation. Two skills set this, `memory-answering` and
 `reflect-evidence-and-citation`; override them per bank if your product needs another voice.
 
+- **How sure to be:** every recalled memory says who said it (`speaker`) and whether it was said
+  at all (`inferred`). Extraction marks a fact it concluded rather than heard, and every
+  observation is a conclusion. Answers state what the person said, say an inference as one ("it
+  sounds like…"), say "I suggested…" for what only the assistant said, and answer "did I ever tell
+  you…" with yes only from the person's own words.
 - **Language:** `language` on the request ("French", "pt-BR") wins. Next is the bank's
   `llmOutputLanguage`. With neither set, the answer comes back in the language of the question.
 - **Ids:** answers carry no memory ids in their text; ids stay in `basedOn`. Set
