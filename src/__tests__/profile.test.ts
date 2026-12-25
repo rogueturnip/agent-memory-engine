@@ -3,6 +3,7 @@ import { createMemoryEngine, type MemoryEngine } from "../engine";
 import { memoryInputProcessor, type MemoryAccess } from "../mastra";
 import { keepLive, parseProfileReply, profileId, renderProfile, type ProfileSource } from "../profile";
 import type { RecallResult } from "../recall/types";
+import { profileBlock } from "../reflect/prompt";
 import { SYSTEM, type MemoryScope, type Viewer, type Visibility } from "../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../testing";
 import { hashEmbedder, scriptedAgent, type ScriptedCall } from "../testing/models";
@@ -199,6 +200,16 @@ describe("the profile", () => {
     const first = writer.calls[0]!.user.join("\n");
     expect(first).toContain("<profile>\n## Lasting\n\n- The user is vegetarian. (last confirmed 2023-05-01)\n</profile>");
     expect(first.indexOf("<profile>")).toBeLessThan(first.indexOf("## Question"));
+  });
+});
+
+describe("how the model is told to use it", () => {
+  // A profile line ("5K personal best is 26:30") answered "what was my PREVIOUS best" without a search.
+  it("is for fitting advice to the person, and never answers a question about a fact", () => {
+    const block = profileBlock("## Lasting\n\n- 5K personal best is 26:30. (last confirmed 2023-07-30)");
+    expect(block).toContain("Use it to fit suggestions and advice to the person.");
+    expect(block).toContain("Never answer from it: every fact, number, date, count or earlier value in your answer comes from the memories");
+    expect(block).toContain("search them even when the profile seems to hold the answer");
   });
 });
 

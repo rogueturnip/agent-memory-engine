@@ -779,6 +779,9 @@ current memories only. The processor sends two system messages: a stable one (th
 guidance, then the profile), then this turn's memories. The first stays byte-identical across
 turns until the profile changes.
 
-**What it is not.** It is never the source of truth. It is background, and when a memory
-disagrees with it, the newer memory wins.
+**What it is not.** It is never the source of truth. The model is told to use it to fit
+suggestions and advice to the person, and never to answer from it. Every fact, number, date, count
+or earlier value comes from the memories, searched even when the profile seems to hold the answer.
+A summary keeps only the latest value, so a profile line like "5K personal best is 26:30" answered
+"what was my *previous* best" wrongly until this rule was added.
 

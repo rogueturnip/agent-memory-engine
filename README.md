@@ -719,8 +719,8 @@ const answer = await memory.reflect(scope, viewer, { query, includeProfile: true
 ```
 
 - **Every line cites its memories**, and is dated in code from the newest of them
-  (`- Vegetarian. (last confirmed 2026-05-20)`). It is a summary, never the record: when a memory
-  disagrees with it, the newer memory wins.
+  (`- Vegetarian. (last confirmed 2026-05-20)`). It is a summary, never the record: the model
+  uses it to fit advice to the person, and answers every fact, number or date from the memories.
 - **A line leaves with its memories.** When everything it cites is corrected, retracted or
   superseded, the line is dropped as soon as the profile is read, before the next refresh.
 - **One per visibility.** `ensureProfile(scope, actor, { visibility })` makes a tenant, audience
