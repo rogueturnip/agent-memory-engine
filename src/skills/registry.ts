@@ -26,7 +26,7 @@ import type { SkillSource } from "./source";
  * tenant DATA that a skill tells the agent how to apply.
  */
 
-export const MEMORY_JOBS = ["extractor", "consolidator", "deduper", "reflector", "page-editor", "mission-merger"] as const;
+export const MEMORY_JOBS = ["extractor", "corrector", "consolidator", "deduper", "reflector", "page-editor", "mission-merger"] as const;
 export type MemoryJob = (typeof MEMORY_JOBS)[number];
 
 /** Facts about one call that conditional skills key on. */

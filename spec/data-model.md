@@ -277,7 +277,7 @@ INSERT, DELETE.
 | `id` | uuid | no | PK with tenant, bank |
 | `old_id` | uuid | no | The fact superseded; FK to `memory_units`, cascade |
 | `new_id` | uuid | yes | The fact now current in its place; null for a retraction. FK, set null |
-| `kind` | text | no | `corrects` (someone said what is true instead), `retracts` (withdrawn), `revised` (its document was retained again) |
+| `kind` | text | no | `corrects` (someone said what is true instead), `retracts` (withdrawn), `revised` (its document was retained again), `updates` (a value that changed over time: true until the new fact took effect; migration 14) |
 | `said_by` | text | yes | Who said so |
 | `statement` | text | yes | Their words |
 | `document_id` | text | yes | The correction's own document, or the revised document |

@@ -139,6 +139,7 @@ export const SKILL_RULES: readonly SkillRule[] = [
   { job: "extractor", skill: "memory-fact-extraction", mode: "required" },
   { job: "extractor", skill: "causal-links", mode: "conditional", when: (c) => c["causal"] === true },
   { job: "extractor", skill: "document-critical-points", mode: "conditional", when: (c) => c["source"] === "document" },
+  { job: "corrector", skill: "correction-target", mode: "required" },
   { job: "consolidator", skill: "observation-consolidation", mode: "required" },
   { job: "consolidator", skill: "temporal-supersession", mode: "required" },
   { job: "consolidator", skill: "observation-capacity", mode: "conditional", when: (c) => c["nearCapacity"] === true },
@@ -553,7 +554,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
     const tenant = await system(scope, (tx) => getTenantOverrides(tx, scope.tenantId));
     const cfg = resolveConfig(global, tenant, bank.config);
     const out = await retain(
-      { pool: opts.pool, extractor, embed: opts.embed, skills, chunkSize: cfg.retainChunkSize, mission: bank.mission, defense, chain },
+      { pool: opts.pool, extractor, embed: opts.embed, skills, chunkSize: cfg.retainChunkSize, mission: bank.mission, defense, textSearchConfig: opts.textSearchConfig ?? "english", chain },
       scope,
       actor,
       request,
@@ -678,7 +679,7 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
         const out = await correctFact(opts.pool, chain, assertScope(scope), curator, id, statement, async (visibility, words) => {
           // Stored as a conversation turn is: extracted, dated now, at the old fact's visibility.
           const documentId = `correction:${uuidv7()}`;
-          const said = await retainNow(scope, curator.actor, { items: [{ content: words, visibility, eventDate: new Date(), context: "a correction", documentId }] });
+          const said = await retainNow(scope, curator.actor, { items: [{ content: words, visibility, eventDate: new Date(), context: "a correction", documentId }], corrections: "off" });
           return { factIds: said.items[0]?.factIds ?? [], documentId };
         });
         await afterCuration(scope, []);
