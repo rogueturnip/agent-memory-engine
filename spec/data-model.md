@@ -187,6 +187,7 @@ Holds raw facts (`world`, `experience`) and consolidated `observation`s in one t
 | `edited_at` | timestamptz | yes | | Set only by a human curation edit; null = never hand-edited. Distinct from `updated_at`, which background work also bumps |
 | `produced_by` | jsonb | yes | | Our addition |
 | `expires_at` | timestamptz | yes | | Our addition. Upstream has no memory TTL |
+| `inferred` | boolean | no | false | NEW in 0.3.0, migration 15. True when extraction concluded the fact rather than heard it (issue #10). Fixed at insert like the columns of §3.2: trigger `memory_units_inferred_fixed` refuses a change on a fact, superuser included. False on observations, which are inferred by nature: recall marks them |
 | `created_at` | timestamptz | no | now() | |
 | `updated_at` | timestamptz | no | now() | Bumped by any write, including a consolidation "touch". Recall's time windows and mental-model staleness key off this column |
 
@@ -310,7 +311,9 @@ One chain per bank. Tenant isolation only: an entry holds an id and hashes, neve
 | `at` | timestamptz(3) | |
 
 - The canonical text is the fixed columns of §3.2 in a fixed order, object keys sorted, times
-  as UTC text to the millisecond (read by Postgres, so no driver parsing touches a hash).
+  as UTC text to the millisecond (read by Postgres, so no driver parsing touches a hash). A fact
+  marked `inferred` (migration 15) has `["inferred", true]` appended; an unmarked one reads as
+  every fact did before the column existed, so chains written before it still verify.
 - Written in the same transaction as the change, by the engine (which alone holds the key),
   after `pg_advisory_xact_lock` on the bank, so two writers cannot fork the chain. Every write
   path takes the chain as a required argument: retain, `supersede`, the forget paths, import.

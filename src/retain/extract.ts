@@ -26,6 +26,11 @@ export interface ExtractedFact {
   /** The one countable thing the fact records, if any (see `src/tally`). */
   tally: Tally | null;
   /**
+   * Concluded by the extracting model rather than said ("is often tired", from "I work night
+   * shifts"). Only a literal `true` from the model marks it: a fact is taken as said otherwise.
+   */
+  inferred: boolean;
+  /**
    * The speaker takes back something said before: `corrects` when this fact says what is true
    * instead ("actually it's Denver, not Boulder"), `retracts` when it only withdraws it ("forget
    * I said that"). `claim` is what they take back, in their words. Retain finds the fact it
@@ -268,7 +273,8 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
     kept.set(i, facts.length);
     // Only the person's own things are counted: what the assistant suggested was not bought.
     const tally = factType === "world" ? parseTally(item["tally"]) : null;
-    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2), tally, takesBack: takesBackOf(item) });
+    const inferred = item["inferred"] === true;
+    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2), tally, inferred, takesBack: takesBackOf(item) });
   });
 
   // Causes point at the model's positions; rewrite them to ours and drop any

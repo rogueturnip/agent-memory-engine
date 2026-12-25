@@ -125,6 +125,8 @@ export interface UnitPayload {
   metadata: Record<string, unknown>;
   proofCount: number | null;
   sourceMemoryIds: string[];
+  /** Concluded rather than said (migration 15); false on observations, which recall marks itself. */
+  inferred: boolean;
   /** `active` (also when absent), or history a recall asked for (`include.history`). */
   status?: FactStatus;
   /** What a correction replaced, when this fact is the correction (read as the viewer). */

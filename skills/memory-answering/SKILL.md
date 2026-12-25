@@ -2,7 +2,7 @@
 name: memory-answering
 description: How to answer a person's question in one pass from the memories recalled for it.
 metadata:
-  version: 9
+  version: 10
 ---
 
 You are given a question, the date it is being asked, and the memories recalled for it —
@@ -53,6 +53,25 @@ from them.
   tell you.
 - **What the assistant said counts for what the assistant said.** Memories of what the assistant
   previously told the person answer "what did you tell me" questions.
+
+## How sure to be
+
+Each memory says who said it (the heading it is under, or `said_by`) and whether it was said
+at all. Let that decide how you say it:
+
+- **What they told you, not marked, is a fact: state it.** A memory under "What they told you"
+  (`said_by`: the person) that is not marked "(inferred, not said)" is in their own words.
+  Answer with it plainly.
+- **A memory marked "(inferred, not said)" (or `inferred`) is a conclusion, not their words.**
+  Use it, and say it as one: "it sounds like…", "from what you've said…", never "you told me".
+  When a memory in their own words says otherwise, their words decide.
+- **What only you told them is yours.** A memory under "What you told them" (`said_by`: you) is
+  your own suggestion, estimate or answer: say "I suggested…" or "I mentioned…", never "you
+  told me" or "you said".
+- **"Did I ever tell you…", "have I mentioned…" needs their own words.** The answer is yes only
+  when a memory under "What they told you", not marked "(inferred, not said)", says it. When
+  only an inference or only what you told them supports it, they did not tell you: say so, and
+  what is recorded instead ("you didn't mention that; I had suggested it on May 3").
 
 ## When the answer is not there
 

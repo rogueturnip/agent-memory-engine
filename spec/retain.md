@@ -236,6 +236,12 @@ Must not: invent dates or values, emit few-shot example content, wrap the answer
 attachment numbers), and `labels` when configured. Verbose mode asks for the same keys with
 exhaustive detail; verbatim omits `what` and `why` and requires exactly one entry per chunk.
 
+**Said or inferred (NEW in 0.3.0, issue #10).** Each fact may carry `"inferred": true` when it
+is the extracting model's own conclusion rather than something said ("is often tired", from "I
+work nights"); skill `memory-fact-extraction` v7. Only a literal `true` marks it. Rewording,
+resolving a date or naming whom a pronoun meant is still said. The mark is stored in
+`memory_units.inferred`, once, and never changes (data-model §3.1).
+
 **Failure modes to guard against:** entities as objects instead of strings; prose inside
 timestamp fields (optionally constrain them with an ISO date[-time] pattern); invented "N/A"
 substitutes under strict schemas; drifting to another language on English input; forward or

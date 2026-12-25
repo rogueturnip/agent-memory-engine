@@ -74,12 +74,16 @@ const FIXED = [
   "created_at",
 ] as const;
 
-type FactRow = Record<(typeof FIXED)[number], unknown> & { status: string };
+type FactRow = Record<(typeof FIXED)[number], unknown> & { status: string; inferred: boolean };
 
 const TIMES = new Set<string>(["event_date", "occurred_start", "occurred_end", "mentioned_at", "expires_at", "created_at"]);
 const utc = (col: string) => `to_char(${col} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
-/** One stable text for a row: fixed key order, sorted object keys, times in UTC to the millisecond. */
+/**
+ * One stable text for a row: fixed key order, sorted object keys, times in UTC to the millisecond.
+ * A fact marked inferred (migration 15) carries the mark at the end. One that is not reads exactly
+ * as every fact did before the mark existed, so their chains still verify.
+ */
 export function canonical(row: Record<string, unknown>): string {
   const norm = (v: unknown): unknown => {
     if (v instanceof Date) return v.toISOString();
@@ -87,7 +91,9 @@ export function canonical(row: Record<string, unknown>): string {
     if (v && typeof v === "object") return Object.fromEntries(Object.keys(v).sort().map((k) => [k, norm((v as Record<string, unknown>)[k])]));
     return v ?? null;
   };
-  return JSON.stringify(FIXED.map((c) => [c, norm(row[c])]));
+  const fixed: [string, unknown][] = FIXED.map((c) => [c, norm(row[c])]);
+  if (row["inferred"] === true) fixed.push(["inferred", true]);
+  return JSON.stringify(fixed);
 }
 
 /** The facts (never observations) among `ids`, or all of the bank's, current and history alike. */
@@ -96,7 +102,7 @@ async function readFacts(tx: Tx, scope: MemoryScope, ids: readonly string[] | nu
   const cols = FIXED.map((c) => (TIMES.has(c) ? `${utc(c)} AS ${c}` : c === "id" ? "id::text AS id" : c)).join(", ");
   const { rows } = await withHistory(tx, () =>
     tx.query<FactRow>(
-      `SELECT ${cols}, status FROM memory.memory_units
+      `SELECT ${cols}, inferred, status FROM memory.memory_units
         WHERE tenant_id = $1 AND bank_id = $2 AND fact_type <> 'observation' ${ids ? "AND id = ANY ($3::uuid[])" : ""}
         ORDER BY id`,
       ids ? [scope.tenantId, scope.bankId, [...ids]] : [scope.tenantId, scope.bankId],
