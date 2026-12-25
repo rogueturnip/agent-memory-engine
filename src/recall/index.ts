@@ -1,4 +1,5 @@
 import { withScope, type SqlPool, type Tx } from "../db";
+import { earlierVersions } from "../supersession";
 import { invalidInput, notFound } from "../errors";
 import { assertViewer, assertVisibility, type MemoryScope, type Viewer } from "../scope";
 import { truncateToTokens } from "../tokens";
@@ -143,8 +144,10 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
     [scope.tenantId, scope.bankId, ids],
   );
+  const earlier = await earlierVersions(tx, scope, rows.map((r) => r.id));
   for (const r of rows) {
     out.set(r.id, {
+      ...(earlier.has(r.id) ? { earlier: earlier.get(r.id)! } : {}),
       id: r.id,
       factType: r.fact_type,
       text: r.text,
@@ -196,6 +199,7 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     origins: [],
     ...(p.factType === "observation" ? { proofCount: p.proofCount ?? 1 } : {}),
     ...(p.status && p.status !== "active" ? { status: p.status } : {}),
+    ...(p.earlier?.length ? { earlier: p.earlier } : {}),
     scores,
   };
 }
@@ -231,7 +235,9 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
     if (end < start) throw invalidInput("temporal_window.end is earlier than start");
     callerWindow = { start, end };
   }
-  const anchor = request.queryTimestamp !== undefined ? parseInstant(request.queryTimestamp, "query_timestamp") : now;
+  const knownAt = request.knownAt !== undefined ? parseInstant(request.knownAt, "known_at") : null;
+  if (knownAt && request.include?.history) throw invalidInput("known_at shows what was current then: it cannot be combined with include.history");
+  const anchor = request.queryTimestamp !== undefined ? parseInstant(request.queryTimestamp, "query_timestamp") : (knownAt ?? now);
   const maxTokens = request.maxTokens ?? K.defaultMaxTokens;
   if (!Number.isInteger(maxTokens)) throw invalidInput("max_tokens must be an integer");
   const updatedAfter = request.createdAfter !== undefined ? parseInstant(request.createdAfter, "created_after") : null;
@@ -284,6 +290,7 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
     updatedAfter,
     updatedBefore,
     visibility: request.visibility ? assertVisibility(request.visibility) : null,
+    knownAt,
   };
 
   const semanticFloor = minScores.semantic ?? K.semanticMinSimilarity;
@@ -292,7 +299,8 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
   const tokens = settings.enableTextSearch ? tokenizeQuery(query) : [];
 
   // Semantic + BM25 (one round trip) and temporal, on one transaction.
-  const history = { history: request.include?.history === true };
+  // As known at a moment, a fact superseded since is history now: read it, and let `knownAt` decide.
+  const history = { history: request.include?.history === true || knownAt !== null };
   const first = await withScope(deps.pool, scope, viewer, async (tx) => {
     let bm25: { tsquery: string; floor: number; limit: number; textSearchConfig: string } | null = null;
     if (tokens.length > 0) {
@@ -488,14 +496,17 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       scored.map((s) => ({ s, text: s.payload.text })),
       maxTokens,
     ).map((x) => x.s);
-    const facts = kept.map((s) =>
-      toFact(s.payload, {
+    const facts = kept.map((s) => {
+      const f = toFact(s.payload, {
         final: s.final,
         reranker: s.reranker,
         semantic: s.cand.semantic,
         keyword: s.cand.keyword,
-      }),
-    );
+      });
+      // As known then, every fact returned was current: a status it took later is not shown.
+      if (knownAt) delete f.status;
+      return f;
+    });
 
     // Origins: each fact's document, or for an observation the documents of its readable sources.
     const docsOf = (p: UnitPayload): string[] =>
@@ -544,7 +555,10 @@ export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewe
       sourceFacts = {};
       for (const id of keepIds) {
         const p = sources.get(id);
-        if (p) sourceFacts[id] = { ...toFact(p, { final: 0, reranker: null, semantic: null, keyword: null }), origins: originsOf(p) };
+        if (!p) continue;
+        sourceFacts[id] = { ...toFact(p, { final: 0, reranker: null, semantic: null, keyword: null }), origins: originsOf(p) };
+        // Every source of an observation shown as known at a moment stood then (see `ArmFilters.knownAt`).
+        if (knownAt) delete sourceFacts[id].status;
       }
       const advertised = new Set(obs.flatMap((o) => o.payload.sourceMemoryIds));
       sourceFactsTruncated = [...advertised].some((id) => !(id in (sourceFacts ?? {})));

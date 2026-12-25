@@ -185,7 +185,7 @@ migration pipeline**, like any other migration, before the engine is used.
 
 Everything lives in one schema, `memory`, so it never collides with your tables.
 
-- **19 tables** (`memory.memory_units`, `memory.memory_documents`, `memory.memory_links`, …). Every
+- **21 tables** (`memory.memory_units`, `memory.memory_documents`, `memory.memory_links`, …). Every
   one leads its primary key with `tenant_id`, every foreign key carries `tenant_id`, and row-level
   security is **enabled and forced** on all of them.
 - **A role, `memory_rls`**: `NOLOGIN NOBYPASSRLS`. Every engine transaction switches to it with
@@ -203,7 +203,10 @@ import { MIGRATIONS } from "@rogueturnip/agent-memory-engine/migrations";
 
 MIGRATIONS.map((m) => m.id);
 // ["0001_baseline", "0002_admin_overview", "0003_person_rights", "0004_consolidation",
-//  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps"]
+//  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps",
+//  "0008_document_origin", "0009_temporal_neighbour_index", "0010_tally",
+//  "0011_append_only_facts", "0012_integrity_chain", "0013_supersession_said_at",
+//  "0014_supersession_updates"]
 ```
 
 Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
@@ -760,6 +763,25 @@ not the engine and not a script with database access. A fact is **superseded** b
 instead, or **retracted** in the words of the person who withdrew it, and the old one is kept as
 history: recall skips it unless asked (`include: { history: true }`), and a person's export
 includes it, marked. Retaining a document again supersedes its old facts the same way.
+
+A correction said in conversation counts too. When someone tells your agent "actually it's
+Denver, not Boulder", retain finds the stored fact they mean, among those they can see, and
+supersedes it. When no stored fact is plainly the one meant, nothing is superseded and the new
+fact is simply stored. A value that changed over time ("I moved to Denver", "my new personal
+best is 25:50") is handled the same way, except the old value was true until then. Recall shows
+the current value with each earlier one and when it ended, so "where did I live before Denver?"
+has its answer, and it shows a correction with what it replaced. A thing that happened (a
+purchase, a trip) is never replaced by a newer one.
+Pass `corrections: "off"` to `retain` to store what was said and nothing more.
+
+Because nothing is rewritten, memory can be read **as known at any moment**: what the engine
+knew then. Pass `knownAt` to `recall`, `tally` or `reflect`. Only facts said by then count, each
+as it stood then: a fact corrected later is current again, and one corrected by then is not. It
+goes by when things were said, not when they were stored, so a conversation imported today still
+counts from when it took place. An observation counts only when every fact it was built from
+stood then, and reflect leaves out a knowledge page refreshed after the moment. `knownAt` is
+separate from `asOf` (reflect's and tally's "today") on purpose: a "now" a little behind the
+clock must never hide what was just said.
 
 `memory.curation` is how a person or an admin says so, without SQL. Every change is audited and
 flows into what was derived from it (observations built on the fact are rebuilt):

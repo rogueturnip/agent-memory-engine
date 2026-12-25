@@ -106,12 +106,18 @@ export function memoryDate(f: Dated, opts: DateOptions = {}): string {
  * "Lease.pdf")"). A conversation is not: it is the default, and its thread id
  * is for the host, never the model.
  */
-type Line = Dated & Pick<RecallFact, "text"> & { origins?: RecallFact["origins"] };
+type Line = Dated & Pick<RecallFact, "text"> & { origins?: RecallFact["origins"]; earlier?: RecallFact["earlier"] };
 
 export function memoryLine(f: Line, opts: DateOptions = {}): string {
   const date = memoryDate(f, opts);
   const named = (f.origins ?? []).filter((o) => o.kind !== "conversation").map(describeOrigin);
-  const line = named.length ? `${f.text} (from ${named.join("; ")})` : f.text;
+  let line = named.length ? `${f.text} (from ${named.join("; ")})` : f.text;
+  // A correction or an update carries what it replaced: the current value reads first, and a
+  // question about the earlier one ("before Denver", "my previous best") still has it.
+  const corrected = (f.earlier ?? []).filter((e) => e.kind !== "updates");
+  const before = (f.earlier ?? []).filter((e) => e.kind === "updates");
+  if (corrected.length) line += ` (a correction: earlier remembered as ${corrected.map((e) => `"${e.text}"`).join(", ")})`;
+  if (before.length) line += ` (before this: ${before.map((e) => `"${e.text}"${e.until ? ` until ${formatDay(new Date(e.until))}` : ""}`).join("; ")})`;
   return date ? `${date} ${line}` : line;
 }
 

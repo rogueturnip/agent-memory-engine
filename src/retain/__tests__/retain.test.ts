@@ -80,7 +80,7 @@ describe("retain", () => {
     );
     expect(units.map((u) => u.text)).toEqual(["The pool gate latch is broken", "Maria (community manager) scheduled a repair for Friday"]);
     expect(units.every((u) => u.visibility === "private" && u.owner_user_id === "u-res")).toBe(true);
-    expect(units[0]!.produced_by).toEqual({ "memory-fact-extraction": "4", "causal-links": "1" });
+    expect(units[0]!.produced_by).toEqual({ "memory-fact-extraction": "6", "causal-links": "1" });
 
     const ents = await rows<{ canonical_name: string; mention_count: number }>(
       `SELECT canonical_name, mention_count FROM memory.memory_entities WHERE tenant_id = $1 AND bank_id = $2 ORDER BY canonical_name`,

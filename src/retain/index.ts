@@ -14,6 +14,7 @@ import { causalLinks, semanticLinks, temporalLinks, writeLinks } from "./links";
 import { chainInserted, type Chain } from "../integrity";
 import { supersede } from "../supersession";
 import { retireObservationsCiting } from "../consolidation/cascade";
+import { applyTakeBacks, type TakeBack } from "./corrections";
 
 /**
  * RETAIN (spec/retain.md): turn items into chunks, facts, entities and links
@@ -69,6 +70,13 @@ export interface RetainRequest {
    * different event time — that must not cost a second extraction.
    */
   ifExists?: "replace" | "keep";
+  /**
+   * `detect` (default): a fact that takes back something said before ("actually it's Denver, not
+   * Boulder", "forget I said that") supersedes the stored fact it means, when one the caller can
+   * see is plainly it (src/retain/corrections.ts). `off`: store what was said and nothing more.
+   * Only `concise` mode detects: `chunks` mode runs no model.
+   */
+  corrections?: "detect" | "off";
 }
 
 export interface RetainResult {
@@ -86,6 +94,8 @@ export interface RetainDeps {
   defense?: DefensePolicy;
   /** Chunks extracted at once. */
   concurrency?: number;
+  /** Must equal the config the baseline was rendered with. Default "english". */
+  textSearchConfig?: string;
   /** The bank's hash chain: every fact written is recorded in it, in the same transaction. */
   chain: Chain;
 }
@@ -188,12 +198,27 @@ export async function retain(deps: RetainDeps, scope: MemoryScope, actor: Actor,
   // and the link passes run once for all of them after every write has committed,
   // so documents of one request link to each other too.
   const pending: PendingLinks[] = [];
+  const takeBacks: (TakeBack & { said: string })[] = [];
   await inParallel(plan, DOCUMENT_CONCURRENCY, async ({ documentId, indices, vis, origin }) => {
     const out = await retainDocument(deps, scope, documentId, vis, origin, mode, indices.map((i) => ({ index: i, ...items[i]! })), usage, request.ifExists ?? "replace");
     for (const [i, ids] of out.factIds) factIds[i] = ids;
     if (out.links) pending.push(out.links);
+    takeBacks.push(...out.takeBacks);
   });
   await writeDeferredLinks(deps, scope, pending);
+
+  // 4. What was taken back: after every write, so the facts of this request are never candidates.
+  if (takeBacks.length && request.corrections !== "off") {
+    await applyTakeBacks(
+      { pool: deps.pool, agent: deps.extractor, skills: deps.skills.resolve("corrector").preactivated, embed: deps.embed, textSearchConfig: deps.textSearchConfig ?? "english", chain: deps.chain },
+      scope,
+      actor,
+      actor === SYSTEM ? null : actor.userId,
+      takeBacks,
+      new Set(factIds.flat()),
+      usage,
+    );
+  }
 
   return { items: items.map((x, i) => ({ factIds: factIds[i]!, blocked: x.blocked })), usage };
 }
@@ -232,7 +257,7 @@ async function retainDocument(
   parts: { index: number; item: RetainItem; content: string }[],
   usage: ExtractionUsage,
   ifExists: "replace" | "keep",
-): Promise<{ factIds: Map<number, string[]>; links: PendingLinks | null }> {
+): Promise<{ factIds: Map<number, string[]>; links: PendingLinks | null; takeBacks: (TakeBack & { said: string })[] }> {
   const vis = visibilityColumns(visibility);
   const body = parts.map((p) => p.content).join("\n");
   const first = parts[0]!.item;
@@ -254,7 +279,7 @@ async function retainDocument(
       );
       return rows.length ? rows.flatMap((r) => (r.id ? [r.id] : [])) : null;
     });
-    if (existing) return { factIds: new Map([[parts[0]!.index, existing]]), links: null };
+    if (existing) return { factIds: new Map([[parts[0]!.index, existing]]), links: null, takeBacks: [] };
   }
 
   // Spec §7 step 6: the same document, retained again with nothing changed, costs no
@@ -281,7 +306,7 @@ async function retainDocument(
         origin ? JSON.stringify(origin) : null,
       ]),
     );
-    return { factIds: new Map([[parts[0]!.index, unchanged]]), links: null };
+    return { factIds: new Map([[parts[0]!.index, unchanged]]), links: null, takeBacks: [] };
   }
 
   // Chunk every part; chunk indices are global within the document.
@@ -355,7 +380,9 @@ async function retainDocument(
       `INSERT INTO memory.memory_banks (tenant_id, bank_id) VALUES ($1, $2) ON CONFLICT (tenant_id, bank_id) DO NOTHING`,
       [scope.tenantId, scope.bankId],
     );
-    await replaceDocument(tx, scope, deps.chain, documentId);
+    // A version sent again was said when its own items were: the earliest of their dates.
+    const said = parts.map((p) => p.item.eventDate?.getTime()).filter((t): t is number => t !== undefined).sort((a, b) => a - b)[0];
+    await replaceDocument(tx, scope, deps.chain, documentId, said === undefined ? null : new Date(said));
     await tx.query(
       `INSERT INTO memory.memory_documents (tenant_id, bank_id, id, original_text, content_hash, retain_params, metadata, tags, visibility, audience, owner_user_id, origin)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::jsonb)
@@ -460,6 +487,8 @@ async function retainDocument(
   for (const p of parts) if (!out.has(p.index)) out.set(p.index, []);
   return {
     factIds: out,
+    // Only the person takes back what they said: the assistant's own words never supersede anything.
+    takeBacks: facts.flatMap((f) => (f.takesBack && f.factType === "world" ? [{ ...f.takesBack, factId: f.id, documentId, said: f.text, saidAt: f.mentionedAt }] : [])),
     links: facts.length
       ? {
           dated: facts.map((f) => ({ id: f.id, factType: f.factType, date: f.occurredStart ?? f.mentionedAt })),
@@ -477,7 +506,7 @@ async function retainDocument(
  * outlive the evidence it summarised), and its other sources are marked unconsolidated so the
  * next consolidation rebuilds what still holds. The old chunks go; the history keeps its words.
  */
-async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documentId: string): Promise<void> {
+async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documentId: string, saidAt: Date | null): Promise<void> {
   const { rows } = await tx.query<{ id: string }>(
     `SELECT id FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3 AND fact_type <> 'observation' FOR UPDATE`,
     [scope.tenantId, scope.bankId, documentId],
@@ -487,7 +516,7 @@ async function replaceDocument(tx: Tx, scope: MemoryScope, chain: Chain, documen
   if (rows.length) {
     const ids = rows.map((r) => r.id);
     await retireObservationsCiting(tx, scope, ids);
-    await supersede(tx, scope, chain, ids, { kind: "revised", documentId });
+    await supersede(tx, scope, chain, ids, { kind: "revised", documentId, saidAt });
   }
   await tx.query(`DELETE FROM memory.memory_chunks WHERE tenant_id = $1 AND bank_id = $2 AND document_id = $3`, [scope.tenantId, scope.bankId, documentId]);
 }

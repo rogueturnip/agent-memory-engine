@@ -25,6 +25,13 @@ export interface ExtractedFact {
   causedBy: number[];
   /** The one countable thing the fact records, if any (see `src/tally`). */
   tally: Tally | null;
+  /**
+   * The speaker takes back something said before: `corrects` when this fact says what is true
+   * instead ("actually it's Denver, not Boulder"), `retracts` when it only withdraws it ("forget
+   * I said that"). `claim` is what they take back, in their words. Retain finds the fact it
+   * means, or leaves everything as it is (src/retain/corrections.ts).
+   */
+  takesBack?: { kind: "corrects" | "retracts" | "updates"; claim: string } | null;
 }
 
 export interface ChunkRequest {
@@ -261,7 +268,7 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
     kept.set(i, facts.length);
     // Only the person's own things are counted: what the assistant suggested was not bought.
     const tally = factType === "world" ? parseTally(item["tally"]) : null;
-    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2), tally });
+    facts.push({ text, factType, factKind, occurredStart, occurredEnd, entities, causedBy: causedBy.slice(0, 2), tally, takesBack: takesBackOf(item) });
   });
 
   // Causes point at the model's positions; rewrite them to ours and drop any
@@ -269,6 +276,18 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
   for (const f of facts) f.causedBy = f.causedBy.flatMap((t) => (kept.has(t) ? [kept.get(t)!] : []));
 
   return { kind: "facts", facts, malformed, returned: entries.length, keysSeen: [...keysSeen], unparseable };
+}
+
+/**
+ * What the fact replaces, if anything: a claim it corrects or retracts (never true), or an
+ * earlier value it updates (true until now). "N/A" and empty mean nothing.
+ */
+function takesBackOf(item: Record<string, unknown>): ExtractedFact["takesBack"] {
+  for (const kind of ["corrects", "retracts", "updates"] as const) {
+    const claim = sanitize(str(item[kind]) ?? "").trim();
+    if (claim && !/^(n\/?a|none|null|no)$/i.test(claim)) return { kind, claim: claim.slice(0, 500) };
+  }
+  return null;
 }
 
 // ── The call, with repair turns and overflow splitting ────────────────────

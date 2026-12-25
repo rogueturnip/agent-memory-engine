@@ -55,6 +55,17 @@ export interface RecallRequest extends TagFilter {
     history?: boolean;
   };
   minScores?: { semantic?: number; keyword?: number; reranker?: number; final?: number };
+  /**
+   * What the engine knew at this moment: only facts said by then (a conversation retained
+   * later counts from when it took place), each as it stood then: a fact superseded or
+   * retracted later comes back, unmarked; one superseded before it does not.
+   * An observation comes back only when every fact it was built from stood then: consolidation
+   * rewrites observations in place, so one that took in a later fact has no earlier text to show.
+   * Relative dates in the query are read from this moment unless `queryTimestamp` is given.
+   * Not with `include.history`. Separate from `queryTimestamp` on purpose: asking from a
+   * moment is not the same as forgetting what came after it.
+   */
+  knownAt?: string | Date;
   /** Replaces date extraction from the query (§4). */
   temporalWindow?: { start: string | Date; end: string | Date };
   /** null = bank default (§11). */
@@ -120,6 +131,13 @@ export interface RecallFact {
   sourceFactIds?: string[];
   /** Only with `include.history`, on a fact that is no longer current: `superseded` or `retracted`. */
   status?: "superseded" | "retracted";
+  /**
+   * What this fact replaced, oldest first: a correction someone said ("actually it's Denver, not
+   * Boulder", `corrects`: never true), or an earlier value ("I moved to Denver", `updates`: true
+   * `until` the next one took effect, ISO). Lets "where did I live before?" and "what was my
+   * previous best?" be answered without reading history.
+   */
+  earlier?: { text: string; statement: string | null; kind: "corrects" | "updates"; until: string | null }[];
   scores: RecallScores;
 }
 
