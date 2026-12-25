@@ -160,13 +160,34 @@ describe("sourceExcerpts", () => {
     expect(out.match(/train is \$10/g)).toHaveLength(1);
   });
 
-  it("marks a gap between turns, and shortens long turns", () => {
+  it("marks a gap between turns, and shortens long turns to the words their memory points at", () => {
     const out = sourceExcerpts(
       [fact("Planning my week", "c1", "2023-05-20T00:00:00Z"), fact("bought a lamp", "c1", "2023-05-20T00:00:00Z")],
       chunks,
-      { neighbours: 0, turnChars: 12 },
+      { neighbours: 0, turnChars: 12, sourceTurnChars: 12 },
     );
-    expect(out).toBe("Conversation of Sat, May 20, 2023:\nThey said: Morning! Pla…\n…\nThey said: Thanks, unre…");
+    expect(out).toBe("Conversation of Sat, May 20, 2023:\nThey said: …Planning my…\n…\nThey said: …bought a…");
+  });
+
+  it("quotes a long turn's detail past its opening: the stretch the question and the memory point at", () => {
+    // A held-out miss: the memory summed up five examples, and the cartoon's name sat 1,400
+    // characters into the assistant's answer, past where the quote used to stop.
+    const filler = (topic: string) => `${topic} used humor and satire to criticise leaders and policies, and it reached a wide audience. `.repeat(3);
+    const answer = [
+      "Yes, there are several examples.",
+      `1. The Daily Show: ${filler("The show")}`,
+      `2. The Colbert Report: ${filler("The report")}`,
+      `3. Nazi propaganda: ${filler("It")}`,
+      '4. Soviet propaganda: it also used humor. One example is the popular Soviet cartoon "Nu, pogodi!" which mocked Western culture.',
+      `5. Political cartoons: ${filler("They")}`,
+    ].join("\n\n");
+    const long = { s1: chunk("s1", "s-prop", turns(["user", "Any examples of propaganda that used humor?"], ["assistant", answer], ["user", "Is humor effective?"])) };
+    const memory = fact("The assistant gave examples of propaganda using humor: The Daily Show, The Colbert Report, Nazi propaganda, Soviet propaganda and political cartoons.", "s1", "2023-05-29T00:00:00Z");
+    expect(answer.indexOf("Nu, pogodi!")).toBeGreaterThan(1000);
+    const out = sourceExcerpts([memory], long, { query: "Remind me of that Soviet cartoon you mentioned that mocked Western culture?" });
+    expect(out).toContain('"Nu, pogodi!" which mocked Western culture');
+    // The turns beside it stay short; a turn that fits is quoted whole.
+    expect(out).toContain("They said: Any examples of propaganda that used humor?");
   });
 
   it("finds a summary's turns through the facts it was built from", () => {

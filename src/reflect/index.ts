@@ -443,7 +443,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
     const lookUntil = began + limitMs * (1 - MIN_RESERVE);
     const lookFits = () => Date.now() + (Date.now() - closingStarted) <= lookUntil;
     if (payload && !payload.answerFound && state.evidence.size > 0 && !overBudget() && !timeout.signal.aborted && lookFits()) {
-      const words = await wordsAroundFound({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, state });
+      const words = await wordsAroundFound({ pool: deps.pool, scope: deps.scope, viewer: deps.viewer, state }, request.query);
       if (words) {
         const lookStop = new AbortController();
         const lookTimer = setTimeout(() => lookStop.abort(), Math.max(0, lookUntil - Date.now()));

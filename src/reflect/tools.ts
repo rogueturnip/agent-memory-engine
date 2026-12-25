@@ -181,7 +181,7 @@ export const VERIFY_MEMORIES = 8;
  * a mixture on, which chords, a person's title), so "nothing recorded" is often wrong: the detail
  * is in the conversation, beside a memory that was found.
  */
-export async function wordsAroundFound(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "state">): Promise<string> {
+export async function wordsAroundFound(ctx: Pick<ToolContext, "pool" | "scope" | "viewer" | "state">, query?: string): Promise<string> {
   const closest = [...ctx.state.evidence.values()].slice(0, VERIFY_MEMORIES).map((e) => e.fact);
   const lookup = closest.filter((f) => !f.chunkId).flatMap((f) => (f.sourceFactIds ?? []).slice(0, 3));
   const rows = await run(ctx as ToolContext, async (tx) => {
@@ -204,7 +204,7 @@ export async function wordsAroundFound(ctx: Pick<ToolContext, "pool" | "scope" |
   const sourceFacts = Object.fromEntries(
     rows.sources.map((s) => [s.id, { id: s.id, text: s.text, chunkId: s.chunk_id, mentionedAt: s.mentioned_at ? new Date(s.mentioned_at).toISOString() : null, occurredStart: null } as unknown as RecallFact]),
   );
-  return sourceExcerpts(closest, chunks, { sourceFacts });
+  return sourceExcerpts(closest, chunks, { sourceFacts, ...(query ? { query } : {}) });
 }
 
 export function buildTools(ctx: ToolContext, offered: ReadonlySet<string>) {

@@ -228,11 +228,48 @@ const cut = (t: string, max: number) => {
   return [...flat].length <= max ? flat : `${[...flat].slice(0, max).join("")}…`;
 };
 
+/**
+ * At most `max` characters of a long turn: the stretch holding the most of `want`'s words, so
+ * the detail a memory or a question points at is in it, even past the turn's opening. A turn
+ * that fits is kept whole; with no word to look for, its opening is kept.
+ */
+export function windowOf(t: string, max: number, want: ReadonlySet<string>): string {
+  const flat = t.replace(/\s+/g, " ").trim();
+  const chars = [...flat];
+  if (chars.length <= max) return flat;
+  const lower = chars.join("").toLowerCase();
+  const hits: number[] = [];
+  for (const m of lower.matchAll(/[\p{L}\p{N}$]{3,}/gu)) if (want.has(m[0])) hits.push([...lower.slice(0, m.index)].length);
+  let start = 0;
+  let most = 0;
+  // Each window starts a little before a hit, so the words leading into it are kept.
+  for (const h of hits) {
+    const from = Math.max(0, Math.min(h - Math.floor(max / 8), chars.length - max));
+    const n = hits.filter((x) => x >= from && x < from + max).length;
+    if (n > most) [start, most] = [from, n];
+  }
+  // Whole words only, inside the limit: a start mid-word moves on to the next word, an end
+  // mid-word moves back to the last one.
+  const mid = (i: number) => i > 0 && i < chars.length && /\S/.test(chars[i - 1]!) && /\S/.test(chars[i]!);
+  while (mid(start)) start++;
+  let end = Math.min(chars.length, start + max);
+  while (end > start && mid(end)) end--;
+  return `${start > 0 ? "…" : ""}${chars.slice(start, end).join("").trim()}${end < chars.length ? "…" : ""}`;
+}
+
 export interface ExcerptOptions {
   /** Turns kept on each side of the one a memory came from. Default 1. */
   neighbours?: number;
-  /** Characters kept of each turn. Default 600. */
+  /** Characters kept of each turn beside the one a memory came from. Default 600. */
   turnChars?: number;
+  /**
+   * Characters kept of the turn a memory came from. Default 2000. A memory is a summary of its
+   * turn, and a small extracting model drops the detail ("one example is the cartoon 'Nu,
+   * pogodi!'"): the turn itself must show it, wherever in a long answer or pasted article it sits.
+   */
+  sourceTurnChars?: number;
+  /** The question being answered: its words, with the memory's, choose the stretch of a long turn shown. */
+  query?: string;
   /**
    * `RecallResult.sourceFacts`: a summary (observation) has no chunk of its own, so the turns it
    * came from are found through the facts it was built from.
@@ -253,7 +290,9 @@ export interface ExcerptOptions {
 export function sourceExcerpts(facts: readonly RecallFact[], chunks: Readonly<Record<string, RecallChunk>>, opts: ExcerptOptions = {}): string {
   const near = opts.neighbours ?? 1;
   const max = opts.turnChars ?? 600;
-  const byDoc = new Map<string, { date: number; parts: Map<number, { turns: Turn[] | null; text: string; keep: Set<number> }> }>();
+  const sourceMax = opts.sourceTurnChars ?? 2000;
+  const asked = words(opts.query ?? "");
+  const byDoc = new Map<string, { date: number; parts: Map<number, { turns: Turn[] | null; text: string; keep: Set<number>; source: Map<number, Set<string>> }> }>();
   const own = (f: RecallFact) => (f.chunkId ? [f] : (f.sourceFactIds ?? []).map((id) => opts.sourceFacts?.[id]).filter((s): s is RecallFact => !!s?.chunkId));
   for (const f of facts.flatMap(own)) {
     const c = f.chunkId ? chunks[f.chunkId] : undefined;
@@ -263,10 +302,11 @@ export function sourceExcerpts(facts: readonly RecallFact[], chunks: Readonly<Re
     if (!doc) byDoc.set(c.documentId, (doc = { date: Number.isNaN(date) ? Infinity : date, parts: new Map() }));
     else if (!Number.isNaN(date)) doc.date = Math.min(doc.date, date);
     let part = doc.parts.get(c.chunkIndex);
-    if (!part) doc.parts.set(c.chunkIndex, (part = { turns: turnsOf(c.text), text: c.text, keep: new Set() }));
+    if (!part) doc.parts.set(c.chunkIndex, (part = { turns: turnsOf(c.text), text: c.text, keep: new Set(), source: new Map() }));
     if (!part.turns) continue;
     const at = bestTurn(part.turns, f.text);
     if (at < 0) continue;
+    part.source.set(at, new Set([...(part.source.get(at) ?? []), ...words(f.text), ...asked]));
     for (let i = Math.max(0, at - near); i <= Math.min(part.turns.length - 1, at + near); i++) part.keep.add(i);
   }
   const blocks: string[] = [];
@@ -282,7 +322,8 @@ export function sourceExcerpts(facts: readonly RecallFact[], chunks: Readonly<Re
         if (last >= 0 && i > last + 1) lines.push("…");
         const t = part.turns[i]!;
         const who = t.role === "user" ? "They said: " : t.role === "assistant" ? "You said: " : t.role === "continued" ? "(continued) " : `${t.role}: `;
-        lines.push(`${who}${cut(t.content, max)}`);
+        const want = part.source.get(i);
+        lines.push(`${who}${want ? windowOf(t.content, sourceMax, want) : cut(t.content, max)}`);
         last = i;
       }
     }
