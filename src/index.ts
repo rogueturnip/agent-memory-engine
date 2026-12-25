@@ -62,6 +62,7 @@ export { parseDefensePolicy, type DefenseAction, type DefensePolicy, type Screen
 export { ExtractionError } from "./retain/extract";
 export type { RecallFact, RecallRequest, RecallResult, RecallScores, Reranker } from "./recall/types";
 export type { ForgetResult, PersonMemoryExport } from "./people";
+export { isProfileId, profileId, type Profile, type ProfileLine, type ProfileView } from "./profile";
 export { ReflectError, type ReflectRequest, type ReflectResult, type DocumentSection, type BasedOnUnit } from "./reflect";
 export type { Directive, DirectiveInput } from "./reflect/directives";
 export type { Tally, TallyStatus, TallyRequest, TallyResult, TallyRow } from "./tally";

@@ -1,4 +1,5 @@
 import type { Agent } from "@mastra/core/agent";
+import { readProfile } from "../profile";
 import type { InputProcessor, ProcessInputStepArgs } from "@mastra/core/processors";
 import type { InlineSkill } from "@mastra/core/skills";
 import { createTool } from "@mastra/core/tools";
@@ -76,6 +77,11 @@ export interface ReflectRequest extends TagFilter {
   applyAllDirectives?: boolean;
   /** Keep memory ids in the answer text. Default: the bank's `reflectIdsInAnswer` (off). */
   idsInAnswer?: boolean;
+  /**
+   * Put the viewer's always-on profile (issue #9) in front of the question, so the answer knows who
+   * it is talking to before it searches. Not with `knownAt`: the profile is what is true now.
+   */
+  includeProfile?: boolean;
 }
 
 export interface DocumentSection {
@@ -298,6 +304,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       disposition,
       directives,
       outputLanguage,
+      profile: request.includeProfile && !knownAt ? ((await readProfile(deps.pool, deps.scope, deps.viewer))?.text ?? null) : null,
     };
     const openingText = openingMessage(opening);
     presenter.see(openingText);

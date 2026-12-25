@@ -734,3 +734,54 @@ A **manifest** seeds or updates a bank (for example one per tenant kind, owned b
   default, not written into the bank row. Best effort.
 - **Export**: the bank's current per-bank overrides projected onto the manifest's `bank` section,
   plus its mental models and directives.
+
+---
+
+## 11. The profile
+
+The always-on profile (issue #9) combines two designs. A short, stable picture of the person
+sits in every prompt, so the answer knows who it is talking to and the prompt prefix stays
+cacheable. Everything else is still recalled on demand.
+
+**It is a mental model.** Its id is reserved per visibility level: `profile` for the tenant,
+`profile-a-<first 20 hex of sha256(audience)>` for an audience, and
+`profile-u-<first 20 hex of sha256(userId)>` for one person's private profile. `ensureProfile`
+creates it idempotently, with `refresh_after_consolidation` on, so consolidation keeps it fresh
+through the ordinary queue. It has a history, a watermark and staleness like any page, and it is
+refreshed as a reader of exactly its own level (§1). A private memory can never reach a profile
+someone else reads.
+
+**Its refresh takes its own path**, not reflect's document writer:
+
+1. Read, as the page's reader, the person's own memories: their facts (`world`) and the
+   observations built from at least one of them, newest first, up to about 6000 tokens.
+   Memories cut off at the snapshot. What only the assistant said (`experience`) is not read.
+2. Alias them `m1…mN` and make one call to the profile writer (`profiler` job, skill
+   `profile-writing`). It returns `{lasting: [{text, cites}], current: [{text, cites}]}`.
+   One corrective retry follows a reply that is not that shape.
+3. Then code:
+   - drops a line that cites no alias it was shown;
+   - removes dates and citations the model wrote into a line;
+   - dates each line with the newest said date among its memories (`last confirmed`);
+   - renders deterministic markdown: `## Lasting`, then `## Current`, one
+     `- text (last confirmed YYYY-MM-DD)` per line.
+4. Store the render, the lines with their cited ids (`reflect_response.profile`), and the cited
+   memories as `based_on`, so staleness and retraction checks work as for any page.
+
+A refresh that finds no memories preserves the page. A reply with no usable line fails the
+refresh, like an empty candidate.
+
+**Reading it.** Recall (`include.profile`), reflect (`includeProfile`, placed before the
+question) and the Mastra processor (`profile: true`) read it as the viewer. Each line is kept
+only while at least one of its memories is still current and visible to that viewer. A
+superseded preference therefore leaves the profile at once, and its next refresh writes from
+current memories only. The processor sends two system messages: a stable one (the reading
+guidance, then the profile), then this turn's memories. The first stays byte-identical across
+turns until the profile changes.
+
+**What it is not.** It is never the source of truth. The model is told to use it to fit
+suggestions and advice to the person, and never to answer from it. Every fact, number, date, count
+or earlier value comes from the memories, searched even when the profile seems to hold the answer.
+A summary keeps only the latest value, so a profile line like "5K personal best is 26:30" answered
+"what was my *previous* best" wrongly until this rule was added.
+
