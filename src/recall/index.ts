@@ -131,6 +131,7 @@ interface PayloadRow {
   proof_count: number | null;
   source_memory_ids: string[] | null;
   status: FactStatus;
+  inferred: boolean;
 }
 
 async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]): Promise<Map<string, UnitPayload>> {
@@ -138,7 +139,7 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
   if (ids.length === 0) return out;
   const { rows } = await tx.query<PayloadRow>(
     `SELECT u.id::text AS id, u.fact_type, u.text, u.context, u.occurred_start, u.occurred_end, u.mentioned_at,
-            u.document_id, u.chunk_id, u.tags, u.metadata, u.proof_count, u.status,
+            u.document_id, u.chunk_id, u.tags, u.metadata, u.proof_count, u.status, u.inferred,
             ARRAY(SELECT x::text FROM unnest(u.source_memory_ids) AS x) AS source_memory_ids
        FROM memory.memory_units u
       WHERE u.tenant_id = $1 AND u.bank_id = $2 AND u.id = ANY ($3::uuid[])`,
@@ -161,6 +162,7 @@ async function loadPayloads(tx: Tx, scope: MemoryScope, ids: readonly string[]):
       metadata: r.metadata ?? {},
       proofCount: r.proof_count === null ? null : Number(r.proof_count),
       sourceMemoryIds: r.source_memory_ids ?? [],
+      inferred: r.inferred === true,
       status: r.status,
     });
   }
@@ -187,6 +189,8 @@ function toFact(p: UnitPayload, scores: RecallFact["scores"]): RecallFact {
     type: p.factType,
     // An observation's comes from its sources, which recall fills in once it has loaded them.
     speaker: p.factType === "observation" ? null : speakerOfFact(p.factType),
+    // An observation is a conclusion drawn from facts, by nature; a fact is one when extraction said so.
+    inferred: p.factType === "observation" || p.inferred,
     entities: [],
     context: p.context,
     occurredStart: iso(p.occurredStart),

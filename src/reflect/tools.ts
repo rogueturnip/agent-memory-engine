@@ -133,6 +133,8 @@ function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string
       : null,
     // The person's own words are facts about their life; the assistant's are its suggestions.
     said_by: f.speaker ? SAID_BY[f.speaker] : null,
+    // Concluded by extraction, not said: answered as "it sounds like…", never "you told me".
+    inferred: f.inferred && f.type !== "observation" ? true : null,
     context: f.context,
     occurred_start: start,
     occurred_end: end !== start ? end : null,

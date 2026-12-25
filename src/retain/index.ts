@@ -330,6 +330,8 @@ async function retainDocument(
         entities: [],
         causedBy: [],
         tally: null,
+        // The host's own words, kept whole: nothing was concluded.
+        inferred: false,
       };
       return [fact];
     }
@@ -420,8 +422,8 @@ async function retainDocument(
       const item = byItem.get(f.itemIndex)!;
       await tx.query(
         `INSERT INTO memory.memory_units (tenant_id, bank_id, id, document_id, chunk_id, text, embedding, context, event_date,
-            occurred_start, occurred_end, mentioned_at, fact_type, tags, metadata, text_signals, produced_by, visibility, audience, owner_user_id, tally)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::vector, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+            occurred_start, occurred_end, mentioned_at, fact_type, tags, metadata, text_signals, produced_by, visibility, audience, owner_user_id, tally, inferred)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::vector, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
         [
           scope.tenantId,
           scope.bankId,
@@ -445,6 +447,7 @@ async function retainDocument(
           vis.owner_user_id,
           // A host that files these as the assistant's words gets no tally: what it said was not done.
           f.tally && f.factType === "world" ? JSON.stringify(f.tally) : null,
+          f.inferred === true,
         ],
       );
     }

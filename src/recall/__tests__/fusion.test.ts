@@ -163,6 +163,7 @@ function payload(id: string, factType: FactType, extra: Partial<UnitPayload> = {
     metadata: {},
     proofCount: null,
     sourceMemoryIds: [],
+    inferred: false,
     ...extra,
   };
 }

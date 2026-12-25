@@ -123,6 +123,12 @@ export interface RecallFact {
    */
   speaker: Speaker | null;
   /**
+   * Concluded rather than said: a fact extraction drew from what was said ("is often tired", from
+   * "I work night shifts"), and every observation, which is a conclusion drawn from facts. The
+   * answering rules say an inference as one ("it sounds like…"), never as "you told me".
+   */
+  inferred: boolean;
+  /**
    * Observations only: how many memories back it. A habit seen in eight
    * conversations is not the same as one mentioned once. Absent on plain facts.
    */

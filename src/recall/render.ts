@@ -106,7 +106,8 @@ export function memoryDate(f: Dated, opts: DateOptions = {}): string {
  * "Lease.pdf")"). A conversation is not: it is the default, and its thread id
  * is for the host, never the model.
  */
-type Line = Dated & Pick<RecallFact, "text"> & { origins?: RecallFact["origins"]; earlier?: RecallFact["earlier"] };
+type Line = Dated &
+  Pick<RecallFact, "text"> & { origins?: RecallFact["origins"]; earlier?: RecallFact["earlier"]; inferred?: boolean; type?: RecallFact["type"] };
 
 export function memoryLine(f: Line, opts: DateOptions = {}): string {
   const date = memoryDate(f, opts);
@@ -118,6 +119,10 @@ export function memoryLine(f: Line, opts: DateOptions = {}): string {
   const before = (f.earlier ?? []).filter((e) => e.kind === "updates");
   if (corrected.length) line += ` (a correction: earlier remembered as ${corrected.map((e) => `"${e.text}"`).join(", ")})`;
   if (before.length) line += ` (before this: ${before.map((e) => `"${e.text}"${e.until ? ` until ${formatDay(new Date(e.until))}` : ""}`).join("; ")})`;
+  // A fact extraction concluded is said as one ("it sounds like…"). An observation is a conclusion
+  // too, but one drawn across what was said: its own heading says it is a summary, and marking it
+  // here would have every count and habit hedged.
+  if (f.inferred && f.type !== "observation") line += " (inferred, not said)";
   return date ? `${date} ${line}` : line;
 }
 
