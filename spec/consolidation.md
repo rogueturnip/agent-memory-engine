@@ -358,7 +358,9 @@ evidence, and states the facet's current value.
 - State changes update the affected observation concisely, with dates when known. They cascade
   to every observation that depended on the old state (group lists, derived habits), changing
   only the affected part.
-- Resolve vague placeholders when a fact supplies the concrete value.
+- Resolve vague placeholders when a fact's own words supply the concrete value, never from the
+  times shown beside a fact. Those place it in time; a vague time ("mid-January") is stored as a
+  window, and its dates are a guess. A time is written as it was said (skill v2, 0.3.0).
 - Never compute: no arithmetic on counts, no inferred totals. A count changes only when one is
   stated.
 - Recency is by time, not arrival order. Use the latest of `mentioned_at` and `occurred_*`. When
