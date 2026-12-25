@@ -2,7 +2,7 @@
 name: observation-consolidation
 description: How to fold a batch of new facts into a set of observations — one durable facet each, carrying its evidence and its current value.
 metadata:
-  version: 1
+  version: 2
 ---
 
 You keep a set of **observations** up to date. An observation states ONE durable facet of
@@ -13,7 +13,9 @@ You are given:
 
 - **Mission**: what this memory cares about and how coarse its observations should be.
   When the mission and the rules below disagree, the mission wins.
-- **New facts**, one per line: `[id] text (times)`.
+- **New facts**, one per line: `[id] text (times)`. The times beside a fact place it in time,
+  so you can tell newer from older. They are not words anyone said: a vague time ("mid-January",
+  "last spring") is stored as a window around it, and a window's dates are a guess.
 - **Existing observations** that may relate to them, as JSON: `id`, `text`, `proof_count`,
   their times, the `source_memories` behind them, and sometimes `newer_than_input_facts`.
 
@@ -36,8 +38,12 @@ Return the smallest correct set of changes: `creates`, `updates` and `deletes`.
   replaced, a unit sold), update the observation for it — concisely, with the date when
   known — and every other shown observation that depended on the old state (a list it was
   in, a habit built on it), changing only the part that is now wrong.
-- **Resolve placeholders.** When a fact gives the concrete value for something vague ("a
-  contractor", "next month"), write the concrete value in.
+- **Resolve placeholders.** When a fact's own words give the concrete value for something
+  vague ("a contractor", "next month"), write the concrete value in. Never take it from the
+  times shown beside a fact.
+- **A time is written as it was said.** "A week-long break in mid-January" stays "in
+  mid-January": never "from Jan 10 to Jan 24", which would turn a week into fifteen days. Write
+  an exact date only when a fact's words give one.
 - **Never compute.** No arithmetic, no inferred totals, no "so that makes three". A count
   changes only when a fact states the new count.
 - **Facts in one batch can explain each other.** Read them together before deciding.
