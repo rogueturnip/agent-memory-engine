@@ -7,7 +7,7 @@ import { analyzeQueryTime } from "../recall/temporal-query";
 import type { MemoryScope, Viewer } from "../scope";
 import type { Tally } from "./types";
 
-export { parseTally, type Tally, type TallyStatus } from "./types";
+export { parseTally, type Tally, type TallyBasis, type TallyStatus } from "./types";
 
 /**
  * Counting from memory (an event ledger).
@@ -20,6 +20,13 @@ export { parseTally, type Tally, type TallyStatus } from "./types";
  *
  * Rows come from the database as THIS viewer, like recall: a row they may not see never
  * reaches the model.
+ *
+ * Things a person has are kept like an account. "I have 37 pre-1920 coins" is a balance as of
+ * the day it was said; "I added a 1915-S Barber quarter" four days later is an entry against
+ * it; how many they have on a date is the latest balance on or before it plus the entries
+ * since, worked out in `balance`. A balance said again later replaces the earlier one; it is
+ * never added to it. Nothing is written onto an old row for this: which balance is latest is
+ * read from the dates.
  */
 
 export interface TallyRequest {
@@ -48,6 +55,11 @@ export interface TallyRow {
   at: string | null;
   /** How many facts told this same thing (see `mergeRows`); 1 when told once. */
   told: number;
+  /**
+   * Dated before the time the question names, and shown only because a balance carries
+   * forward: it counts toward how many they had then, never as a thing done in that time.
+   */
+  before?: boolean;
 }
 
 export interface TallyResult {
@@ -104,12 +116,17 @@ export async function tally(deps: TallyDeps, scope: MemoryScope, viewer: Viewer,
   }, { history: pinned !== null });
   const asOf = request.asOf ?? new Date();
   const window = analyzeQueryTime(request.question, asOf);
-  const rows = inWindow(mergeRows(found), window === "none" ? null : window).sort((a, b) => (a.at ?? "~").localeCompare(b.at ?? "~"));
+  const range = window === "none" ? null : window;
+  const merged = mergeRows(found);
+  // What someone had in March depends on everything up to March: with a balance or a
+  // disposal among the rows, the rows before the range stay, marked, instead of being cut.
+  const holdings = merged.some((r) => r.tally.basis !== undefined);
+  const rows = (holdings ? upTo(merged, range) : inWindow(merged, range)).sort((a, b) => (a.at ?? "~").localeCompare(b.at ?? "~"));
 
   const none: TallyResult = { rows, counted: [], count: 0, totals: [], text: "", usage: { inputTokens: 0, outputTokens: 0 } };
   if (rows.length === 0) return none;
 
-  const out = await deps.picker.generate([{ role: "user", content: pickPrompt(request.question, rows, asOf, window !== null && window !== "none") }], {
+  const out = await deps.picker.generate([{ role: "user", content: pickPrompt(request.question, rows, asOf, range !== null) }], {
     modelSettings: { temperature: 0 },
   });
   const usage = { inputTokens: out.usage?.inputTokens ?? 0, outputTokens: out.usage?.outputTokens ?? 0 };
@@ -136,7 +153,9 @@ export function mergeRows(rows: readonly TallyRow[]): TallyRow[] {
   for (const r of rows) {
     const name = norm(r.tally.item);
     const same = out.find((o) => {
-      if (o.tally.status !== r.tally.status) return false;
+      if (o.tally.status !== r.tally.status || o.tally.basis !== r.tally.basis) return false;
+      // Two balances are two statements of how many, on two days: `balance` keeps the latest.
+      if (r.tally.basis === "total") return false;
       const other = norm(o.tally.item);
       if (o.tally.kind !== r.tally.kind) {
         // Bought, then assembled: one bookshelf. Across kinds only the same thing by its last
@@ -179,14 +198,27 @@ export function inWindow(rows: readonly TallyRow[], w: { start: Date; end: Date 
   return rows.filter((r) => r.at === null || (Date.parse(r.at) >= w.start.getTime() && Date.parse(r.at) <= w.end.getTime()));
 }
 
+/**
+ * Every row up to the end of the range the question names, those before its start marked;
+ * every row when it names none. A row with no date is kept, unmarked.
+ */
+export function upTo(rows: readonly TallyRow[], w: { start: Date; end: Date } | null): TallyRow[] {
+  if (!w) return [...rows];
+  return rows
+    .filter((r) => r.at === null || Date.parse(r.at) <= w.end.getTime())
+    .map((r) => (r.at !== null && Date.parse(r.at) < w.start.getTime() ? { ...r, before: true } : r));
+}
+
 /** One line per row, numbered, oldest first: the date, what it is, and the fact it came from. */
 export function tallyLine(r: TallyRow): string {
   const t = r.tally;
   const facts = [
-    t.status,
+    t.basis === "total" ? `they have ${t.quantity}` : t.status,
+    ...(t.basis === "out" ? ["no longer theirs"] : []),
     ...(t.amount !== null ? [`${t.amount}${t.unit ? ` ${t.unit}` : ""}`] : []),
-    ...(t.quantity && t.quantity > 1 ? [`quantity ${t.quantity}`] : []),
+    ...(t.basis !== "total" && t.quantity && t.quantity > 1 ? [`quantity ${t.quantity}`] : []),
     ...(r.told > 1 ? [`told ${r.told} times`] : []),
+    ...(r.before ? ["before the time asked about"] : []),
   ];
   const when = r.at ? `[${formatDay(new Date(r.at))}] ` : "";
   // The fact's own "When: …" part is left out: the row's date, settled in code, stands for it.
@@ -196,6 +228,7 @@ export function tallyLine(r: TallyRow): string {
 }
 
 export function pickPrompt(question: string, rows: readonly TallyRow[], asOf: Date, dated = false): string {
+  const holdings = rows.some((r) => r.tally.basis !== undefined);
   return [
     `Question: ${question}`,
     `Today: ${formatDay(asOf)}`,
@@ -207,7 +240,18 @@ export function pickPrompt(question: string, rows: readonly TallyRow[], asOf: Da
     "- A thing counts by what it is, not what it is called: a mattress is furniture, ordering something is buying it.",
     // When code has already kept only the rows inside the question's range, the model is told
     // so: left to judge dates itself, it dropped a row whose words carried a slipped date.
-    dated ? "- Every row is already inside the time the question asks about: do not leave one out for its date." : "- Only rows inside any time the question names.",
+    dated && holdings
+      ? "- Rows marked before the time asked about count only toward how many they had then; every other row is inside it: do not leave one out for its date."
+      : dated
+        ? "- Every row is already inside the time the question asks about: do not leave one out for its date."
+        : "- Only rows inside any time the question names.",
+    // Balances: the model picks the rows, code does the account (see `balance`).
+    ...(holdings
+      ? [
+          "- \"They have N\" is how many they had on that day. For how many they have, or had at a time, pick it and every row that adds to it or takes from it, before or after it; the sum is worked out for you.",
+          "- A thing no longer theirs counts as a thing done when the question asks what they sold, gave away or lost.",
+        ]
+      : []),
     "- A planned or cancelled thing counts only when the question asks about plans or cancellations.",
     "- When two rows are the same thing told twice, pick only one of them.",
     "- A row that sums up several others (\"five workshops\") is never picked alongside them.",
@@ -226,9 +270,70 @@ export function parsePicks(reply: string, total: number): number[] {
   return [...seen].sort((a, b) => a - b);
 }
 
+const stem = (t: string) =>
+  norm(t)
+    .split(" ")
+    .map((w) => (w.length > 3 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w))
+    .join(" ");
+
+/** One item names the other ("neon tetras", "neon tetra"; "coins", "pre-1920 American coins"). */
+function sameItem(a: Tally, b: Tally): boolean {
+  const [x, y] = [stem(a.item), stem(b.item)];
+  return x === y || ` ${x} `.includes(` ${y} `) || ` ${y} `.includes(` ${x} `);
+}
+
+const time = (r: TallyRow) => (r.at === null ? Number.NEGATIVE_INFINITY : Date.parse(r.at));
+
+export interface Ledger {
+  /** The latest balance of each thing; the ones it replaced are in `replaced`. */
+  balances: TallyRow[];
+  replaced: TallyRow[];
+  /** Rows after the balance they belong to, or belonging to none: +quantity, or − when no longer theirs. */
+  entries: { row: TallyRow; change: number }[];
+  /** Rows a balance said on or after their day already includes. */
+  included: TallyRow[];
+  count: number;
+}
+
+/**
+ * The account, when the counted rows hold a balance: the latest balance of each thing, plus
+ * every other row not already in it. A row is in a balance when it names the same thing or is
+ * of the same kind, and the balance was said on or after its day: "I have 37 coins" said after
+ * buying a quarter includes the quarter; said before, the quarter is one more. A row naming no
+ * balance's thing counts on its own (a betta besides the tank's fish). Null with no balance.
+ *
+ * What it can't see: a thing got before a balance, named differently and of another kind,
+ * reads as one more. The extraction skill names a holding's things by what they are, so that
+ * is rare; telling it apart would take the model, which this keeps out of the arithmetic.
+ */
+export function balance(counted: readonly TallyRow[]): Ledger | null {
+  const totals = counted.filter((r) => r.tally.basis === "total").sort((a, b) => time(a) - time(b));
+  if (totals.length === 0) return null;
+  const accounts: TallyRow[] = [];
+  const replaced: TallyRow[] = [];
+  for (const r of totals) {
+    const i = accounts.findIndex((a) => sameItem(a.tally, r.tally));
+    if (i < 0) accounts.push(r);
+    else replaced.push(accounts.splice(i, 1, r)[0]!);
+  }
+  const entries: Ledger["entries"] = [];
+  const included: TallyRow[] = [];
+  for (const r of counted) {
+    if (r.tally.basis === "total") continue;
+    const inBalance = accounts.some((a) => (sameItem(a.tally, r.tally) || a.tally.kind === r.tally.kind) && time(a) >= time(r));
+    if (inBalance) included.push(r);
+    else entries.push({ row: r, change: (r.tally.basis === "out" ? -1 : 1) * (r.tally.quantity ?? 1) });
+  }
+  const count = accounts.reduce((n, a) => n + (a.tally.quantity ?? 0), 0) + entries.reduce((n, e) => n + e.change, 0);
+  return { balances: accounts, replaced, entries, included, count };
+}
+
+const signed = (n: number) => (n < 0 ? `−${-n}` : `+${n}`);
+
 /** The arithmetic, done here and shown, so the answer can state it. */
 export function summarise(rows: TallyRow[], counted: TallyRow[]): Omit<TallyResult, "usage"> {
-  const count = counted.reduce((n, r) => n + (r.tally.quantity ?? 1), 0);
+  const ledger = balance(counted);
+  const count = ledger ? ledger.count : counted.reduce((n, r) => n + (r.tally.quantity ?? 1), 0);
   const byUnit = new Map<string, number>();
   for (const r of counted) {
     if (r.tally.amount === null) continue;
@@ -237,11 +342,20 @@ export function summarise(rows: TallyRow[], counted: TallyRow[]): Omit<TallyResu
   }
   // An amount with no unit adding up to nothing is a model's placeholder, not a figure.
   const totals = [...byUnit.entries()].filter(([unit, amount]) => unit || amount !== 0).map(([unit, amount]) => ({ unit, amount: Math.round(amount * 100) / 100 }));
+  const lines = ledger
+    ? [
+        ...ledger.balances.map((r) => `- Had ${r.tally.quantity}: ${tallyLine(r)}`),
+        ...ledger.entries.map((e) => `- ${signed(e.change)}: ${tallyLine(e.row)}`),
+        ...ledger.included.map((r) => `- Already in a later total: ${tallyLine(r)}`),
+        ...ledger.replaced.map((r) => `- Replaced by a later total: ${tallyLine(r)}`),
+      ]
+    : counted.map((r) => `- ${tallyLine(r)}`);
+  const sum = ledger ? ` (${ledger.balances.map((r) => r.tally.quantity).join(" + ")}${ledger.entries.map((e) => ` ${e.change < 0 ? "−" : "+"} ${Math.abs(e.change)}`).join("")})` : "";
   const text = counted.length
     ? [
         "Counted from what they told you (the arithmetic is done for you):",
-        ...counted.map((r) => `- ${tallyLine(r)}`),
-        `Count: ${count}.` + (totals.length ? ` Total: ${totals.map((t) => `${t.amount}${t.unit ? ` ${t.unit}` : ""}`).join(", ")}.` : ""),
+        ...lines,
+        `Count: ${count}${sum}.` + (totals.length ? ` Total: ${totals.map((t) => `${t.amount}${t.unit ? ` ${t.unit}` : ""}`).join(", ")}.` : ""),
         "A thing missing from this list may still be in the memories below: add it if it belongs.",
       ].join("\n")
     : "";

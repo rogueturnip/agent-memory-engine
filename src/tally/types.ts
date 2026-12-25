@@ -11,7 +11,17 @@ export interface Tally {
   amount: number | null;
   unit: string | null;
   quantity: number | null;
+  /**
+   * Absent for a thing that happened or was got. `total`: how many of the item they HAVE, as of
+   * the day it was said ("I have 37 pre-1920 coins"), held in `quantity`: an opening balance
+   * later additions count on top of. `out`: they no longer have it (sold, gave away, lost, a
+   * pet died). On its own an `out` row still counts as a thing done ("how many did I sell");
+   * against a balance it takes away from it.
+   */
+  basis?: TallyBasis;
 }
+
+export type TallyBasis = "total" | "out";
 
 /** `done`: it happened (bought, went, finished). `planned`: not yet. `cancelled`: called off. */
 export type TallyStatus = "done" | "planned" | "cancelled";
@@ -45,12 +55,16 @@ export function parseTally(v: unknown): Tally | null {
   const status = STATUSES.find((s) => s === text(o["status"], 12)?.toLowerCase()) ?? "done";
   const amount = number(o["amount"]);
   const quantity = number(o["quantity"]);
+  const said = text(o["basis"], 8)?.toLowerCase();
+  // A total is a count, so it needs one, and may be none left ("I have no bikes now").
+  const basis: TallyBasis | null = said === "out" ? "out" : said === "total" && quantity !== null && quantity >= 0 && Number.isInteger(quantity) ? "total" : null;
   return {
     kind,
     item,
     status,
     amount,
     unit: amount === null ? null : (text(o["unit"], 16) ?? null),
-    quantity: quantity !== null && quantity > 0 ? quantity : null,
+    quantity: basis === "total" ? quantity : quantity !== null && quantity > 0 ? quantity : null,
+    ...(basis ? { basis } : {}),
   };
 }

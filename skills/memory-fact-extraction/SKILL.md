@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 5
+  version: 6
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -67,9 +67,22 @@ When several sentences describe one thing, write ONE fact that holds all of it.
     A price they say they paid always goes in `amount` ("I paid $500 to attend" → `500`,
     `USD`), and in the fact's `what` too. Leave both out only when the chunk gives no
     figure. `quantity`: how many, when more than one of the same item.
-  - A summary of several things ("I've been to five workshops this year") is NOT a tally:
-    it would be counted again on top of each one. Give a tally only to each single thing.
-  - Leave `tally` out of every other fact: states, preferences, and anything the assistant said.
+  - `basis`: `"total"` when the person says how many of something they HAVE — a
+    collection, pets, plants, bikes, books on a shelf: `quantity` is that number ("I have
+    37 pre-1920 American coins" → `{"kind": "collection", "item": "pre-1920 American coins",
+    "status": "done", "quantity": 37, "basis": "total"}`). A holding given by its parts ("my
+    tank has 10 neon tetras, 5 golden honey gouramis and a pleco") is one fact and one total
+    per part, each with its own item. `"out"` when a thing stops being theirs: sold, given
+    away, lost, thrown out, or a pet died. Leave `basis` out for everything else, a thing
+    they got or added included: code counts it on top of the total.
+  - Name a thing by what it is, so it can be matched to a total: adding "a 1915-S Barber
+    quarter" to a coin collection is kind `collection`, like the collection's total.
+  - A summary of several things done ("I've been to five workshops this year") is NOT a
+    tally: it would be counted again on top of each one. Give a tally only to each single
+    thing. A total they have is different: it is a count of what is there now, and code
+    knows which later things add to it.
+  - Leave `tally` out of every other fact: states other than a total they have, preferences,
+    and anything the assistant said.
 
 ## When something said before no longer holds
 

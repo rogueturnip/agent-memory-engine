@@ -60,6 +60,28 @@ not given.
   evidence set is never answered from.
 - A cancellation passes through untouched.
 
+**The ledger behind `count`** (`engine.tally`, `src/tally`). Every countable thing was stored
+as data when it was said: a fact's `tally` (kind, item, status, amount, quantity), written at
+retain by `memory-fact-extraction`. The model only picks which rows the question means; code
+merges repeats, applies the question's dates and does the arithmetic.
+
+Things a person *has* are kept like an account. A tally with `basis: "total"` ("I have 37
+pre-1920 coins") is a balance as of the day it was said; a holding given by its parts is one
+balance per part. A tally with `basis: "out"` is a thing no longer theirs (sold, given away,
+lost). When the picked rows hold a balance, the count is:
+
+- the latest balance of each thing (a total said again replaces the earlier one, never adds to it);
+- plus every other picked row not already in a balance: `+quantity`, or `−quantity` when it is
+  `out`. A row is in a balance when it names the same thing or is of the same kind and the
+  balance was said on or after its day;
+- a row naming no balance's thing counts on its own.
+
+With no balance picked, every row counts once (or its `quantity`), and an `out` row counts as
+a thing done ("how many did I sell"). When the question names a time and any row is a balance
+or an `out`, rows before that time are kept, marked "before the time asked about", so "how
+many did I have in June" counts the May balance and everything up to the end of June. Nothing
+is written onto an old row: which balance is latest is read from the dates.
+
 ## 3. Loop limits
 
 | Item | Value |
