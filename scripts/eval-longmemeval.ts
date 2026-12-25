@@ -12,6 +12,7 @@
  *   … --answer reflect-counts     counting questions go to engine.reflect; the rest to one recall
  *   … --reranker local:<hf id>     a cross-encoder on this machine (e.g. local:Xenova/bge-reranker-base), no gateway
  *   … --answer-votes 3            write 3 answers and keep the one most of them agree on
+ *   … --profile                   before each answer, write the person's profile and put it in front of the answer
  *
  * Costs real money (every question's history is extracted by a model), so it
  * is never part of CI. Start with a small `--sample` to price a full run.
@@ -42,6 +43,9 @@ import { createGateway, embedMany, rerank } from "ai";
 import { formatDay } from "../src/recall/render";
 import { activationText } from "../src/skills/registry";
 import { createMemoryEngine } from "../src/engine";
+import { readProfile } from "../src/profile";
+import { profileBlock } from "../src/reflect/prompt";
+import { SYSTEM, type MemoryScope } from "../src/scope";
 import { createTestDatabase } from "../src/testing";
 import type { SqlPool } from "../src/db";
 import { MIGRATIONS, renderAll } from "../src/migrations";
@@ -99,6 +103,9 @@ async function localReranker(id: string) {
 }
 
 /** The package's memory-answering skill as a host would pass it: `skills.extra`. */
+/** Who asks every question: one person per tenant. */
+const EVAL_VIEWER = { userId: "eval-user", audiences: [] as string[] };
+
 async function main() {
   const { values } = parseArgs({
     options: {
@@ -151,6 +158,12 @@ async function main() {
       concurrency: { type: "string", default: "1" },
       /** Sessions of one question retained in parallel. */
       "session-concurrency": { type: "string", default: "1" },
+      /**
+       * The always-on profile (issue #9): after ingestion and consolidation, the tenant profile is
+       * written (as of the question's date) and put in front of the answer, on the reflect and the
+       * recall path alike. Each profile is saved to `profiles.jsonl` in the out dir.
+       */
+      profile: { type: "boolean" },
     },
   });
   const variant = values.variant as Variant;
@@ -291,16 +304,28 @@ async function main() {
   }
 
   const started = Date.now();
+  const profiles: { tenantId: string; question: string; outcome: string; text: string | null; usage: Usage | null }[] = [];
+  const writeProfile = async (scope: MemoryScope, question: string, asOf: Date): Promise<string | null> => {
+    await engine.ensureProfile(scope, SYSTEM, { refresh: false });
+    const out = await engine.refreshProfile(scope, SYSTEM, { asOf }).catch((err: unknown) => {
+      console.warn(`profile for ${scope.tenantId} failed: ${err instanceof Error ? err.message : String(err)}`);
+      return null;
+    });
+    const text = (await readProfile(db.pool, scope, EVAL_VIEWER))?.text ?? null;
+    profiles.push({ tenantId: scope.tenantId, question, outcome: out?.outcome ?? "failed", text, usage: out?.usage ?? null });
+    return text;
+  };
   const results: QuestionResult[] = await runSet(
     {
       engine,
       answer: async ({ question, questionDate, memoryText, sources, scope, counting }) => {
         // `--tally counts`: a counting question gets the ledger's count (rows picked by the model,
         // arithmetic by code) in front of its memories, and the plain answerer writes the answer.
+        const profileText = values.profile ? await writeProfile(scope, question, questionDate) : null;
         const ledger = values.tally === "counts" && counting ? await engine.tally(scope, { userId: "eval-user", audiences: [] }, { question, asOf: questionDate }) : null;
         if (ledger && process.env.MEMORY_EVAL_TALLY_DEBUG) console.error(`TALLY ${question}\n${ledger.rows.map((r, i) => `${i + 1}. ${r.at?.slice(0, 10)} ${JSON.stringify(r.tally)} ${r.text.slice(0, 160)}`).join("\n")}\n${ledger.text}`);
         if (!ledger && (values.answer === "reflect" || (values.answer === "reflect-counts" && counting))) {
-          const out = await engine.reflect(scope, { userId: "eval-user", audiences: [] }, { query: question, asOf: questionDate, budget: "mid" });
+          const out = await engine.reflect(scope, { userId: "eval-user", audiences: [] }, { query: question, asOf: questionDate, budget: "mid", ...(values.profile ? { includeProfile: true } : {}) });
           if (process.env.MEMORY_EVAL_TRACE) console.error(`TRACE ${question}\n${out.toolTrace.map((t) => `${t.tool} ${JSON.stringify(t.args)}\n  → ${JSON.stringify(t.output ?? t.error).slice(0, 600)}`).join("\n")}\nANSWER ${out.text}`);
           return { text: out.text, usage: out.usage };
         }
@@ -330,6 +355,7 @@ async function main() {
         }
         const body =
           `Current date: ${formatDay(questionDate)}\n\n` +
+          (profileText ? `${profileBlock(profileText)}\n\n` : "") +
           (ledger?.text ? `${ledger.text}\n\n` : "") +
           `Memories:\n${memoryText || "(none)"}` +
           (sources.length
@@ -435,13 +461,14 @@ async function main() {
   const outDir = values.out ?? join("evals", "out", `${new Date().toISOString().replace(/[:.]/g, "-")}-${variant}-${questions.length}`);
   mkdirSync(outDir, { recursive: true });
   writeFileSync(join(outDir, "results.jsonl"), results.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  if (profiles.length) writeFileSync(join(outDir, "profiles.jsonl"), profiles.map((p) => JSON.stringify(p)).join("\n") + "\n");
   const meta: Meta = {
     variant,
     sample: questions.length,
     seed: Number(values.seed),
     models,
     answerMode: values.answer === "reflect" ? "reflect" : values.answer === "reflect-counts" ? "reflect-counts" : "recall",
-    setup: { tally: values.tally!, sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, reusedIngestion: Object.keys(manifest).length > 0 },
+    setup: { tally: values.tally!, sources: values.sources!, gate: values.gate!, dates: values.dates!, prefixes: process.env.MEMORY_EVAL_EMBED_PREFIX === "on", votes: Number(values["answer-votes"]), layout: values.layout!, expand: values.expand!, reranker: values.reranker ?? null, recallTokens: Number(values["recall-tokens"]), chunks: values.chunks === true, prompt: values.prompt ?? "basic", order: values.order!, think: values.think === true, profile: values.profile === true, reusedIngestion: Object.keys(manifest).length > 0 },
   };
   writeFileSync(join(outDir, "summary.json"), JSON.stringify({ meta, judgeReference: JUDGE_REFERENCE, minutes: (Date.now() - started) / 60_000, summary }, null, 2));
   writeFileSync(join(outDir, "report.md"), report(meta, summary));
@@ -467,7 +494,7 @@ interface Meta {
   seed: number;
   models: { extractor: string; consolidator: string; answer: string; judge: string; embedder: string };
   answerMode: "recall" | "reflect" | "reflect-counts";
-  setup: { tally: string; sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; reusedIngestion: boolean };
+  setup: { tally: string; sources: string; gate: string; dates: string; prefixes: boolean; votes: number; layout: string; expand: string; reranker: string | null; recallTokens: number; chunks: boolean; prompt: string; order: string; think: boolean; profile: boolean; reusedIngestion: boolean };
 }
 
 function report(meta: Meta, s: Summary): string {
@@ -489,7 +516,7 @@ ${rows.join("\n")}
 
 Tokens — extract ${s.tokens.extract.inputTokens}/${s.tokens.extract.outputTokens}, consolidate ${s.tokens.consolidate.inputTokens}/${s.tokens.consolidate.outputTokens}, answer ${s.tokens.answer.inputTokens}/${s.tokens.answer.outputTokens}, judge ${s.tokens.judge.inputTokens}/${s.tokens.judge.outputTokens} (in/out).
 Latency — retain p50 ${s.latencyMs.retainP50} ms, p95 ${s.latencyMs.retainP95} ms; recall p50 ${s.latencyMs.recallP50} ms, p95 ${s.latencyMs.recallP95} ms.
-Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — tally ${meta.setup.tally}, sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
+Answers — ${meta.answerMode === "reflect" ? "engine.reflect (tool-using agent)" : meta.answerMode === "reflect-counts" ? "engine.reflect for counting questions, one recall + an answering model for the rest" : "one recall + an answering model"}. Setup — tally ${meta.setup.tally}, sources ${meta.setup.sources}, gate ${meta.setup.gate}, dates ${meta.setup.dates}, embed prefixes ${meta.setup.prefixes ? "on" : "off"}, votes ${meta.setup.votes}, layout ${meta.setup.layout}, expand ${meta.setup.expand}, reranker ${meta.setup.reranker ?? "none"}, recall ${meta.setup.recallTokens} tokens, source excerpts ${meta.setup.chunks ? "on" : "off"}, prompt ${meta.setup.prompt}, order ${meta.setup.order}${meta.setup.think ? ", thinking" : ""}${meta.setup.profile ? ", profile" : ""}${meta.setup.reusedIngestion ? ", reused ingestion" : ""}.
 Models — ${Object.entries(meta.models).map(([k, v]) => `${k} \`${v}\``).join(", ")}. Seed ${meta.seed}.
 `;
 }

@@ -26,6 +26,7 @@ its entities through a unit/entity junction.
 | `include.entities` | `{max_tokens: 500}` (on by default; null disables it) | Attach entity names. |
 | `include.chunks` | `{max_tokens: 8192}`, off by default | Attach source chunks. |
 | `include.source_facts` | `{max_tokens: 4096, max_tokens_per_observation: -1}`, off by default | Attach observation provenance. `-1` means unlimited. |
+| `include.profile` | bool, off by default | Attach the viewer's always-on profile (`spec/mental-models.md` §11). Not returned with `known_at`: the profile is what is true now. |
 | `tags` + `tags_match` | list + `any \| all \| any_strict \| all_strict \| exact`, default `any` | Simple tag filter (§14). |
 | `tag_groups` | recursive boolean tree | Compound tag filter (§14). |
 | `min_scores` | `{semantic?, keyword?, reranker?, final?}` | Floors (§10). |
@@ -473,7 +474,12 @@ Each result carries:
 - `source_fact_ids` when source facts were included;
 - `scores {final, reranker, semantic, keyword}`.
 
-The response also includes the optional `entities`, `chunks` and `source_facts` maps.
+The response also includes the optional `entities`, `chunks` and `source_facts` maps, and, with
+`include.profile`, `profile`: `{text, updated_at}` or null. The text is every profile the viewer
+can read under RLS, most general first (tenant, then audience, then their own private one). Each
+is cut, at read time and as the viewer, to the lines at least one of whose cited memories is still
+current and visible to them, so a superseded, retracted or hidden memory takes its line with it
+before the next refresh.
 
 ## 14. Tags
 

@@ -704,6 +704,33 @@ Pass `entities` to link facts to people or things you already know. For a person
 your system, pass their exact identity with `resolveEntities: false`, so the graph ties "what we
 talked about" to that person.
 
+### Who you are talking to: the profile
+
+A search finds only what one turn's question matches. A request like "suggest a recipe" needs a
+picture of the person that no single search gathers. The profile is that picture: a few short
+lines in two parts. **Lasting** holds what stays true (vegetarian, plays guitar). **Current**
+holds what is going on now (training for a marathon, moving in March). It sits in front of every
+answer, and everything else is still recalled on demand.
+
+```ts
+await memory.ensureProfile(scope, SYSTEM); // once per tenant; consolidation keeps it fresh
+const out = await memory.recall(scope, viewer, { query, include: { profile: true } }); // out.profile?.text
+const answer = await memory.reflect(scope, viewer, { query, includeProfile: true });
+```
+
+- **Every line cites its memories**, and is dated in code from the newest of them
+  (`- Vegetarian. (last confirmed 2026-05-20)`). It is a summary, never the record: when a memory
+  disagrees with it, the newer memory wins.
+- **A line leaves with its memories.** When everything it cites is corrected, retracted or
+  superseded, the line is dropped as soon as the profile is read, before the next refresh.
+- **One per visibility.** `ensureProfile(scope, actor, { visibility })` makes a tenant, audience
+  or private profile, each written only from what its readers may see. A viewer reads every
+  profile they can see, most general first.
+- **With Mastra**, pass `profile: true` to `memoryInputProcessor`. The system prompt then starts
+  with one stable message (how to read memories, then the profile), and this turn's memories
+  follow in their own message. The opening stays byte-identical across turns, so a provider's
+  prompt cache keeps hitting until the profile changes.
+
 ## Multi-tenancy
 
 ### What the engine guarantees

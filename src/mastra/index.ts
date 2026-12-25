@@ -4,6 +4,7 @@ import { z } from "zod";
 import { MemoryError } from "../errors";
 import { describeOrigin, type MemoryOrigin } from "../origin";
 import type { ReflectRequest, ReflectResult } from "../reflect";
+import { profileBlock } from "../reflect/prompt";
 import { memorySections, sourceExcerpts, timeWindowLine } from "../recall/render";
 import type { RecallFact, RecallRequest, RecallResult } from "../recall/types";
 import type { RetainRequest } from "../retain";
@@ -81,6 +82,8 @@ export interface FormatOptions {
   sources?: RecallResult["chunks"];
   /** `RecallResult.sourceFacts`, so a summary's turns are found through the facts it was built from. */
   sourceFacts?: RecallResult["sourceFacts"];
+  /** Append the reading guidance (default true). Off when it already sits in the stable message (`profile: true`). */
+  guidance?: boolean;
 }
 
 export function formatMemories(facts: readonly RecallFact[], opts: FormatOptions = {}): string {
@@ -96,9 +99,17 @@ export function formatMemories(facts: readonly RecallFact[], opts: FormatOptions
     "<memories>",
     ...lines,
     "</memories>",
-    "",
-    MEMORY_READING_GUIDANCE,
+    ...(opts.guidance === false ? [] : ["", MEMORY_READING_GUIDANCE]),
   ].join("\n");
+}
+
+/**
+ * The part of the memory prompt that stays the same from turn to turn: how to read memories,
+ * then the person's profile. It changes only when the profile does, so a provider's prompt cache
+ * keeps hitting while each turn's recalled memories follow it in their own message.
+ */
+export function stableMemoryPrompt(profile: string | null): string {
+  return [MEMORY_READING_GUIDANCE, ...(profile?.trim() ? ["", profileBlock(profile)] : [])].join("\n");
 }
 
 export interface RecallOptions {
@@ -107,6 +118,12 @@ export interface RecallOptions {
   maxTokens?: number;
   /** Quote the turns each memory came from, up to this many tokens of conversation recalled. Default: off. */
   sourceTokens?: number;
+  /**
+   * Put the person's always-on profile in the prompt (issue #9; create it with `engine.ensureProfile`).
+   * The system messages then come in a cache-friendly order: one stable message (how to read
+   * memories, then the profile), then this turn's memories. Default: off.
+   */
+  profile?: boolean;
 }
 
 export function memoryInputProcessor(binding: MemoryBinding, opts: RecallOptions = {}): InputProcessor {
@@ -121,10 +138,16 @@ export function memoryInputProcessor(binding: MemoryBinding, opts: RecallOptions
           query,
           budget: opts.budget ?? "low",
           maxTokens: opts.maxTokens ?? 1200,
-          include: { entities: null, ...(opts.sourceTokens ? { chunks: { maxTokens: opts.sourceTokens }, sourceFacts: {} } : {}) },
+          include: { entities: null, ...(opts.sourceTokens ? { chunks: { maxTokens: opts.sourceTokens }, sourceFacts: {} } : {}), ...(opts.profile ? { profile: true } : {}) },
         });
+        const format = { asOf: new Date(), timeWindow: out.timeWindow, sources: out.chunks, sourceFacts: out.sourceFacts };
+        if (opts.profile) {
+          const added = [{ role: "system" as const, content: stableMemoryPrompt(out.profile?.text ?? null) }];
+          if (out.results.length) added.push({ role: "system" as const, content: formatMemories(out.results, { ...format, guidance: false }) });
+          return { messages, systemMessages: [...systemMessages, ...added] };
+        }
         if (out.results.length === 0) return messages;
-        const content = formatMemories(out.results, { asOf: new Date(), timeWindow: out.timeWindow, sources: out.chunks, sourceFacts: out.sourceFacts });
+        const content = formatMemories(out.results, format);
         return { messages, systemMessages: [...systemMessages, { role: "system" as const, content }] };
       } catch (err) {
         // A tenant with no memory yet (its first conversation) is not an error.
