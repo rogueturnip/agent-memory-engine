@@ -31,7 +31,7 @@ export interface ExtractedFact {
    * I said that"). `claim` is what they take back, in their words. Retain finds the fact it
    * means, or leaves everything as it is (src/retain/corrections.ts).
    */
-  takesBack?: { kind: "corrects" | "retracts"; claim: string } | null;
+  takesBack?: { kind: "corrects" | "retracts" | "updates"; claim: string } | null;
 }
 
 export interface ChunkRequest {
@@ -278,9 +278,12 @@ export function parseExtraction(raw: string, eventDate: Date | null): ParseOutco
   return { kind: "facts", facts, malformed, returned: entries.length, keysSeen: [...keysSeen], unparseable };
 }
 
-/** Only the person takes back what they said; "N/A" and empty mean nothing is taken back. */
+/**
+ * What the fact replaces, if anything: a claim it corrects or retracts (never true), or an
+ * earlier value it updates (true until now). "N/A" and empty mean nothing.
+ */
 function takesBackOf(item: Record<string, unknown>): ExtractedFact["takesBack"] {
-  for (const kind of ["corrects", "retracts"] as const) {
+  for (const kind of ["corrects", "retracts", "updates"] as const) {
     const claim = sanitize(str(item[kind]) ?? "").trim();
     if (claim && !/^(n\/?a|none|null|no)$/i.test(claim)) return { kind, claim: claim.slice(0, 500) };
   }

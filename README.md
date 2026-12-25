@@ -205,7 +205,8 @@ MIGRATIONS.map((m) => m.id);
 // ["0001_baseline", "0002_admin_overview", "0003_person_rights", "0004_consolidation",
 //  "0005_mental_model_cron", "0006_links_primary_key", "0007_millisecond_timestamps",
 //  "0008_document_origin", "0009_temporal_neighbour_index", "0010_tally",
-//  "0011_append_only_facts", "0012_integrity_chain", "0013_supersession_said_at"]
+//  "0011_append_only_facts", "0012_integrity_chain", "0013_supersession_said_at",
+//  "0014_supersession_updates"]
 ```
 
 Every entry is **idempotent**, and the list is **append-only**: a new version of this package only
@@ -755,8 +756,11 @@ includes it, marked. Retaining a document again supersedes its old facts the sam
 A correction said in conversation counts too. When someone tells your agent "actually it's
 Denver, not Boulder", retain finds the stored fact they mean, among those they can see, and
 supersedes it. When no stored fact is plainly the one meant, nothing is superseded and the new
-fact is simply stored. A value that changed over time ("my new personal best is 25:50") is not a
-correction: it is a new fact with its own date. Recall shows a correction with what it replaced.
+fact is simply stored. A value that changed over time ("I moved to Denver", "my new personal
+best is 25:50") is handled the same way, except the old value was true until then. Recall shows
+the current value with each earlier one and when it ended, so "where did I live before Denver?"
+has its answer, and it shows a correction with what it replaced. A thing that happened (a
+purchase, a trip) is never replaced by a newer one.
 Pass `corrections: "off"` to `retain` to store what was said and nothing more.
 
 Because nothing is rewritten, memory can be read **as known at any moment**: what the engine

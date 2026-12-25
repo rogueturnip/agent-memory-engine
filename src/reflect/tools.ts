@@ -126,7 +126,11 @@ function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string
     id: alias,
     text: f.text,
     // A correction someone said, with what it replaced: "the previous value" stays answerable.
-    corrects: f.earlier?.length ? f.earlier.map((e) => e.text) : null,
+    corrects: f.earlier?.some((e) => e.kind !== "updates") ? f.earlier.filter((e) => e.kind !== "updates").map((e) => e.text) : null,
+    // An earlier value it replaced, true until then: "before Denver" stays answerable.
+    before_this: f.earlier?.some((e) => e.kind === "updates")
+      ? f.earlier.filter((e) => e.kind === "updates").map((e) => (e.until ? `${e.text} (until ${shortTime(e.until)})` : e.text))
+      : null,
     // The person's own words are facts about their life; the assistant's are its suggestions.
     said_by: f.speaker ? SAID_BY[f.speaker] : null,
     context: f.context,

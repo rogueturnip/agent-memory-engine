@@ -32,7 +32,8 @@ export const CANDIDATES = 5;
 const SEMANTIC_FLOOR = 0.3;
 
 export interface TakeBack {
-  kind: "corrects" | "retracts";
+  /** `corrects` and `retracts` take back what was never true; `updates` replaces an earlier value that was. */
+  kind: "corrects" | "retracts" | "updates";
   claim: string;
   /** The fact that says so: for a correction, it is what is true instead. */
   factId: string;
@@ -54,6 +55,8 @@ export interface CorrectionDeps {
 export interface Candidate {
   id: string;
   text: string;
+  /** A thing counted as done (a purchase, a trip): it happened, so no later value replaces it. */
+  counted?: boolean;
 }
 
 /** The current facts nearest the claim that the speaker can see, best first, none of `exclude`. */
@@ -77,7 +80,8 @@ export async function candidatesFor(deps: CorrectionDeps, scope: MemoryScope, ac
     const ids = [...score].sort((a, b) => b[1] - a[1]).slice(0, CANDIDATES).map(([id]) => id);
     if (ids.length === 0) return [];
     const { rows } = await tx.query<Candidate>(
-      `SELECT id::text AS id, text FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[])`,
+      `SELECT id::text AS id, text, (tally IS NOT NULL AND tally->>'basis' IS DISTINCT FROM 'total') AS counted
+         FROM memory.memory_units WHERE tenant_id = $1 AND bank_id = $2 AND id = ANY ($3::uuid[])`,
       [scope.tenantId, scope.bankId, ids],
     );
     const byId = new Map(rows.map((r) => [r.id, r]));
@@ -87,7 +91,9 @@ export async function candidatesFor(deps: CorrectionDeps, scope: MemoryScope, ac
 
 export function buildTargetMessage(t: Pick<TakeBack, "kind" | "claim">, said: string, candidates: readonly Candidate[]): string {
   return [
-    `## What the person ${t.kind === "corrects" ? "corrected" : "took back"}\n${t.claim}`,
+    t.kind === "updates"
+      ? `## What changed: the earlier value, true until now\n${t.claim}`
+      : `## What the person ${t.kind === "corrects" ? "corrected" : "took back"}\n${t.claim}`,
     `## What they said\n${said}`,
     `## Memories\n${candidates.map((c, i) => `m${i + 1}: ${c.text}`).join("\n")}`,
   ].join("\n\n");
@@ -124,7 +130,9 @@ export async function applyTakeBacks(
 ): Promise<number> {
   let changed = 0;
   for (const t of takeBacks) {
-    const candidates = await candidatesFor(deps, scope, actor, t.claim, justWritten);
+    // A thing that happened stays: "I bought a new bike" updates no earlier purchase. Only a
+    // state, or a stated total, has an earlier value to replace; code keeps the rest out of reach.
+    const candidates = (await candidatesFor(deps, scope, actor, t.claim, justWritten)).filter((c) => t.kind !== "updates" || !c.counted);
     if (candidates.length === 0) continue;
     const picked =
       (await callWithRetry({ agent: deps.agent, skills: deps.skills, temperature: 0, maxAttempts: 2 }, buildTargetMessage(t, t.said, candidates), (raw) => parseTarget(raw, candidates.length), usage)) ?? [];
@@ -134,7 +142,7 @@ export async function applyTakeBacks(
       await retireObservationsCiting(tx, scope, ids);
       const done = await supersede(tx, scope, deps.chain, ids, {
         kind: t.kind,
-        newIds: t.kind === "corrects" ? [t.factId] : [],
+        newIds: t.kind === "retracts" ? [] : [t.factId],
         saidBy,
         statement: t.claim,
         documentId: t.documentId,

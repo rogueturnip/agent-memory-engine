@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 4
+  version: 5
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -71,7 +71,7 @@ When several sentences describe one thing, write ONE fact that holds all of it.
     it would be counted again on top of each one. Give a tally only to each single thing.
   - Leave `tally` out of every other fact: states, preferences, and anything the assistant said.
 
-## When the person takes something back
+## When something said before no longer holds
 
 Only when the person themselves says something they said before was wrong, or asks you to
 forget it, mark that fact. Name what they take back, in their words, as a short claim:
@@ -83,10 +83,18 @@ forget it, mark that fact. Name what they take back, in their words, as a short 
   "The user asked to forget what they said about the gate code." with
   `"retracts": "the gate code"`.
 
-Never mark a fact that merely changed over time: "I moved to Denver last month" or "my new
-personal best is 25:50" are new facts with their own dates, not corrections, because the old
-ones were true when said. Never mark what the assistant said. Leave both keys out of every
-other fact.
+- `updates`: a value that changed over time. The old one was true, until now: "I moved to
+  Denver last month" → `"updates": "the user lives in Boston"` when they said before where
+  they lived; "my new personal best is 25:50" → `"updates": "the user's personal best is
+  26:30"`; "I keep my old sneakers in the shoe rack now" → `"updates": "the user keeps their
+  old sneakers under the bed"`. Name the earlier value as they or you had it, when the chunk
+  says or implies it; otherwise name the thing that changed ("where the user lives").
+  Use it only for a state that has one value at a time: where they live or keep something,
+  their job, a best time, a setting. Never for something that happened: a new purchase, trip
+  or visit is one more, not a replacement.
+
+A correction says the old fact was never true; an update says it was, until now. Never mark
+what the assistant said. Leave all three keys out of every other fact.
 
 ## Language
 

@@ -89,7 +89,7 @@ describe("a correction said in conversation", () => {
     // Recall gives the current value first, with what it replaced: "where did I used to live" stays answerable.
     const r = await engine.recall(scope, ana, { query: "where does the user live" });
     const now = r.results.find((f) => f.id === denver)!;
-    expect(now.earlier).toEqual([{ text: "The user lives in Boulder.", statement: "the user lives in Boulder" }]);
+    expect(now.earlier).toEqual([{ text: "The user lives in Boulder.", statement: "the user lives in Boulder", kind: "corrects", until: null }]);
     expect(memoryLine(now)).toContain('(a correction: earlier remembered as "The user lives in Boulder.")');
     expect(r.results.map((f) => f.text)).not.toContain("The user lives in Boulder.");
   });
