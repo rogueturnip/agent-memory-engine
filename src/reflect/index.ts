@@ -171,6 +171,8 @@ interface Loop {
   negativeRefused: boolean;
   ready: { answerFound: boolean } | null;
   anyToolCall: boolean;
+  /** Repeated calls (`state.repeats`) the controller has already acted on. */
+  repeatsSeen: number;
 }
 
 interface DonePayload {
@@ -319,7 +321,14 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       negativeRefused: false,
       ready: null,
       anyToolCall: false,
+      repeatsSeen: 0,
     };
+    // A model repeating a call is going round in circles. It is sent to the first search it has
+    // not run, in the forced order; with none left and a second repeat, the search ends and the
+    // answer is written from what was found. A fresh page once released the forced order, and a
+    // small model then read that page again and again for every step, never reaching recall.
+    const skippedLayer = () => FORCED_ORDER.find((t) => offered.has(t) && !state.ran.has(t)) ?? null;
+    const goingInCircles = () => state.repeats >= 2 && state.repeats > loop.repeatsSeen && skippedLayer() === null;
 
     const tools = buildTools(
       {
@@ -391,7 +400,10 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
           }
         }
         let name: string | null = null;
-        if (loop.forceRecall) name = "recall";
+        const repeated = state.repeats > loop.repeatsSeen;
+        loop.repeatsSeen = state.repeats;
+        if (repeated && skippedLayer()) name = skippedLayer();
+        else if (loop.forceRecall) name = "recall";
         else if (!loop.released && loop.forcedIndex < loop.forced.length) name = loop.forced[loop.forcedIndex]!;
         loop.expecting = name;
         return { toolChoice: name ? { type: "tool" as const, toolName: name } : ("required" as const) };
@@ -408,7 +420,7 @@ export async function reflect(deps: ReflectDeps, request: ReflectRequest): Promi
       const out = await deps.reflector.generate([...system(loopSkills), { role: "user" as const, content: openingText }], {
         toolsets: { memory: tools as never, skills: skillTools as never },
         maxSteps: iterations,
-        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget() || !pace.stepEnds(),
+        stopWhen: () => loop.ready !== null || state.fatal !== null || overBudget() || goingInCircles() || !pace.stepEnds(),
         inputProcessors: [control],
         abortSignal: searchSignal,
         modelSettings: { temperature, maxRetries: 1 },

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createMemoryEngine, type MemoryEngine } from "../../engine";
-import type { MemoryScope, Viewer, Visibility } from "../../scope";
+import { SYSTEM, type MemoryScope, type Viewer, type Visibility } from "../../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../testing";
 import { hashEmbedder, scriptedAgent, type ScriptedCall, type ScriptedReply } from "../../testing/models";
 
@@ -76,6 +76,46 @@ describe("the loop", () => {
     expect(out.text).toBe("The dog is called Biscuit.");
     expect(out.path).toBe("closing");
     expect(out.basedOn.world.map((u) => u.id)).toEqual([fact]);
+  });
+
+  describe("a call repeated with the same input", () => {
+    /** Follows every forced step, then makes the same call again and again whenever it may choose. */
+    const stuck = (repeat: { name: string; args: Record<string, unknown> }, answer: string) => (call: ScriptedCall): ScriptedReply => {
+      if (isClosing(call)) return answerText(answer);
+      if (call.toolChoice === "required") return { toolCalls: [{ name: repeat.name, args: { ...repeat.args, reason: `try ${call.toolResults.length}` } }] };
+      return { toolCalls: [{ name: call.toolChoice, args: { query: "dog" } }] };
+    };
+
+    it("is not run again: the model is told its result is already above, and the loop ends instead of spending every step", async () => {
+      const scope = fresh();
+      await remember(scope, ["The resident's dog is called Biscuit."]);
+      policy = stuck({ name: "recall", args: { query: "dog" } }, "The dog is called Biscuit.");
+      const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
+      const recalls = out.toolTrace.filter((t) => t.tool === "recall");
+      expect(recalls.filter((t) => !t.error)).toHaveLength(1);
+      expect(recalls.find((t) => t.error)?.error).toMatch(/already called recall with this input/);
+      // The forced recall, one repeat refused, a second repeat ends the search: not the 10 steps allowed.
+      expect(model.calls.filter((c) => !isClosing(c)).length).toBeLessThanOrEqual(5);
+      expect(out.text).toBe("The dog is called Biscuit.");
+    });
+
+    it("after a fresh page releases the order, a repeat sends the model on to the searches it skipped", async () => {
+      const scope = fresh();
+      await remember(scope, ["The resident's dog is called Biscuit."]);
+      const page = await engine.mentalModels.create(scope, SYSTEM, { name: "Profile", sourceQuery: "who the resident is" }, { refresh: false });
+      await engine.mentalModels.update(scope, SYSTEM, page.id, { content: "Lives in Denver. Likes live music." });
+      policy = (call) => {
+        if (isClosing(call)) return answerText("The dog is called Biscuit.");
+        if (call.toolChoice === "required") return { toolCalls: [{ name: "search_mental_models", args: { query: "dog" } }] };
+        return { toolCalls: [{ name: call.toolChoice, args: { query: "dog" } }] };
+      };
+      const out = await engine.reflect(scope, resident, { query: "What is my dog called?" });
+      const choices = model.calls.filter((c) => !isClosing(c)).map((c) => c.toolChoice);
+      expect(choices[0]).toBe("search_mental_models");
+      expect(choices).toContain("search_observations");
+      expect(choices).toContain("recall");
+      expect(out.toolTrace.some((t) => t.tool === "recall" && !t.error)).toBe(true);
+    });
   });
 });
 

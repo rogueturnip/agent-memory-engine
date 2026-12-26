@@ -65,10 +65,27 @@ export interface ReflectState {
   pages: Map<string, { name: string; content: string; full: boolean }>;
   /** An infrastructure failure: the run fails. */
   fatal: unknown;
+  /** Each call that returned a result, by tool and input (`callKey`): the same call again would return the same. */
+  calls: Set<string>;
+  /** Tools that returned a result at least once. */
+  ran: Set<string>;
+  /** Calls refused because they repeated one already made: a model going round in circles. */
+  repeats: number;
 }
 
 export function newState(): ReflectState {
-  return { trace: [], searched: false, recallRan: false, retrieved: { fact: new Set(), observation: new Set(), page: new Set() }, evidence: new Map(), pages: new Map(), fatal: null };
+  return {
+    trace: [],
+    searched: false,
+    recallRan: false,
+    retrieved: { fact: new Set(), observation: new Set(), page: new Set() },
+    evidence: new Map(),
+    pages: new Map(),
+    fatal: null,
+    calls: new Set(),
+    ran: new Set(),
+    repeats: 0,
+  };
 }
 
 export interface ToolContext {
@@ -148,13 +165,46 @@ function presentFact(ctx: ToolContext, f: RecallFact, kind: IdKind, list: string
 }
 
 /** Run a tool body: record the trace, mark searches, turn throws into a fatal run. */
+/**
+ * A call's identity: the tool and its input, with `reason` left out (it is for the trace only)
+ * and words compared without case or outer spaces. Two calls with one key return the same.
+ */
+export function callKey(tool: string, args: Record<string, unknown>): string {
+  const norm = (v: unknown): unknown => {
+    if (typeof v === "string") return v.trim().toLowerCase();
+    if (Array.isArray(v)) return v.map(norm);
+    if (v && typeof v === "object") {
+      return Object.fromEntries(
+        Object.keys(v)
+          .filter((k) => k !== "reason")
+          .sort()
+          .map((k) => [k, norm((v as Record<string, unknown>)[k])]),
+      );
+    }
+    return v;
+  };
+  return `${tool} ${JSON.stringify(norm(args))}`;
+}
+
 async function traced(ctx: ToolContext, tool: string, args: Record<string, unknown>, body: () => Promise<{ shown: unknown; raw: unknown } | { error: string }>): Promise<unknown> {
+  // A call made before returns what it returned then, which the model already has. A small model
+  // that loses its place can repeat one call until it runs out of steps, never reaching the
+  // searches that would answer: refuse the repeat and say so (the loop then moves it on).
+  const key = callKey(tool, args);
+  if (ctx.state.calls.has(key)) {
+    ctx.state.repeats++;
+    const error = `You already called ${tool} with this input; its result is above and will not change. Search a different way (another tool or other words), or call answer_ready.`;
+    ctx.state.trace.push({ tool, args, output: null, presented: { error }, error });
+    return { error };
+  }
   try {
     const out = await body();
     if ("error" in out) {
       ctx.state.trace.push({ tool, args, output: null, presented: { error: out.error }, error: out.error });
       return { error: out.error };
     }
+    ctx.state.calls.add(key);
+    ctx.state.ran.add(tool);
     ctx.state.trace.push({ tool, args, output: out.raw, presented: out.shown });
     if ((RETRIEVAL_TOOLS as readonly string[]).includes(tool)) ctx.state.searched = true;
     if (tool === "recall") ctx.state.recallRan = true;
