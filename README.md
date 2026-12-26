@@ -60,7 +60,89 @@ your request ─► your auth ─► scope + viewer ─► engine ─► SET LOC
 ## How well it remembers
 
 Measured on [LongMemEval](https://github.com/xiaowu0162/LongMemEval), the standard benchmark for
-long-term chat memory, with `bun run eval:longmemeval`. Release 0.1.2, LongMemEval's own judge
+long-term chat memory, with `bun run eval:longmemeval` and graded with LongMemEval's own judge
+prompts. Every number below says which variant, which models and which grader it comes from.
+
+### On a laptop, for free
+
+Release 0.3.0, every model local through Ollama, $0. Gemma 4 26B (a mixture-of-experts model)
+extracts, consolidates and answers with `engine.reflect`; `embeddinggemma` embeds; Qwen3-32B grades.
+This is the oracle variant, on two sets of 50 questions that no tuning ever used, each drawn to
+match the benchmark's mix of question types:
+
+| Question type | Questions | Correct |
+|---|---|---|
+| Single session, what the user said | 14 | 100% |
+| Single session, what the assistant said | 12 | 100% |
+| Single session, the user's preferences | 6 | 83% |
+| Knowledge updates | 16 | 100% |
+| Temporal reasoning | 26 | 92% |
+| Across sessions | 26 | 88% |
+| **All** | **100** | **94%** (47 of 50 on each set) |
+
+- **No false answers to the unanswerable:** all 9 questions whose answer was never said were
+  answered "not recorded".
+- **No leaks:** 0 facts reached a probe asking from another tenant.
+- **Recall time:** 71 ms median, 262–309 ms at the 95th percentile, on an in-process Postgres
+  (PGlite).
+- **Tokens per question:** storing reads about 73,000 and writes about 9,000 (extraction and
+  consolidation); answering reads about 31,000.
+
+The same two sets, release by release:
+
+| Release | First 50 | Second 50 |
+|---|---|---|
+| 0.2.0 | 86 and 84% | 78% (82 and 82% one commit earlier) |
+| 0.3.0 | **94%** | **94%** |
+
+What closed the gap: reflect writes its answer as plain text instead of inside a tool call a small
+model sometimes broke; the ledger counts from a stated total ("I have 37 coins") instead of only the
+additions; a value that changed ("I moved to Denver") replaces the earlier one and keeps it as
+history; the words a memory came from are quoted from the part of a long turn the question points
+at; and a vague time ("mid-January") stays vague instead of becoming exact dates.
+
+- **For scale:** the LongMemEval paper gives GPT-4o 87.0% on the oracle variant (92.4% with
+  chain-of-note), and Llama 3.1 70B 74.4%.
+- **Run to run, a score moves by a few points.** Part of it is the grader passing an answer once
+  and failing the same words the next time. 50 questions is about ±7 points at 95% confidence;
+  100 is about ±5.
+
+### The same memories, other models answering
+
+What a model stores matters more than which model answers. Both sets of 50 were answered again from
+the very memories Gemma stored, so only the answering model changes. All are graded by Qwen3-32B:
+
+| Answering model | First 50 | Second 50 | Cost to answer all 100 |
+|---|---|---|---|
+| Gemma 4 26B, local | 94% | 94% | $0 |
+| Claude Haiku 5.5 | **96%** | 90% | $0.45 |
+| GPT-6 Luna | 88% | 88% | $0.32 |
+
+A 26B model on a laptop answers as well as the hosted ones. With a paid model the cost is in
+storing (extraction and consolidation read about twice what answering does), not in answering:
+about 20 to 40 cents per 50 answers. The hosted models' misses differ in kind: Luna answers
+"I can't tell" more often where the memories hold enough to answer.
+
+### The harder variant: LongMemEval-S
+
+In the `s` variant each question comes with about 50 conversations (roughly 122,000 tokens), and
+only a few of them hold the answer. Most published scores are on `s`. A first sample of 6 questions,
+one per type, all local with the same models: **6 of 6** right, graded by Gemma and by Qwen3-32B.
+That is a timing sample, not a score: one question is 17 points.
+
+| Per question | Measured |
+|---|---|
+| Storing | about 70 minutes on a laptop, 556 to 838 facts |
+| Tokens while storing | about 1.4 million read, 140,000 written |
+| Answering | about 35,000 tokens read |
+| Database | about 54 MB |
+
+A run of 150 questions in the benchmark's mix of types is under way, all local; its score goes here
+when it is done.
+
+### With hosted models, earlier (0.1.2)
+
+Release 0.1.2, every model hosted, LongMemEval's own judge
 prompts, 20 questions drawn fresh (never used while tuning), three runs:
 
 | Question type | Questions | Correct |
@@ -93,30 +175,6 @@ What these numbers are not:
   differ slightly from a published one even on the same answers.
 - **The sample is small.** 20 questions, three runs. Expect a few points either way on a larger
   draw.
-
-### On a laptop, for free
-
-Release 0.2.0, every model local through Ollama, $0: Gemma 4 26B (a mixture-of-experts model)
-extracts, consolidates and answers, `embeddinggemma` embeds, and Qwen3-32B grades with
-LongMemEval's own prompt. Oracle variant, two sets of 50 questions no tuning ever used, each
-drawn to match the benchmark's mix of question types:
-
-| How it answers | First 50 | Second 50 |
-|---|---|---|
-| **Reflect** (`engine.reflect`: several searches, then one answer from everything found) | **86 and 84%** | **78%** (82 and 82% one commit earlier) |
-| One recall and one answer, with the ledger and the words behind each memory (`sourceExcerpts`) | 84 and 86% | |
-| One recall and one answer, with the ledger | 76 and 74% | |
-| One recall and one answer | 64 and 74% | 62% |
-
-- **For scale:** the LongMemEval paper gives GPT-4o 87.0% on the oracle variant (92.4% with
-  chain-of-note), and Llama 3.1 70B 74.4%. Reflect on a local 26B model is close to GPT-4o.
-- **Run to run, a score moves by several points.** Most of the difference between runs is the
-  grader passing an answer once and failing the same words the next time.
-- **What a small model loses** is mostly at storing time: a cost, a trip's length or a name left
-  out of the fact. Reflect gets it back by searching again and reading the words a memory came
-  from; the one-pass answer by quoting them.
-- **Not the same grader as the paper's** (GPT-4o), and 50 questions is about ±9 points at 95%
-  confidence.
 
 ### At scale
 
