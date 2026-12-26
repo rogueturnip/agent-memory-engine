@@ -111,6 +111,14 @@ specific missing detail.
 After the forced steps, free turns use tool choice **required** (not auto), so the model never
 stops with an unusable prose answer.
 
+**Repeated calls:** a call with the same tool and input as one that already returned a result
+(`reason` ignored; words compared without case or outer spaces) is not run again. Its tool
+result is an error saying the earlier result is above and will not change. On the next step,
+the first layer of the forced sequence that has not returned a result is forced, even after a
+release. With no such layer left, a second repeated call ends the loop, and the answer is
+written from what was found. (A fresh page released the sequence, and a small model then
+read that page for every remaining step and never reached recall.)
+
 ## 5. Search-first and negative-answer gates
 
 - **Search first:** `answer_ready` before any retrieval tool has returned a non-error
