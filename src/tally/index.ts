@@ -55,6 +55,10 @@ export interface TallyRow {
   at: string | null;
   /** How many facts told this same thing (see `mergeRows`); 1 when told once. */
   told: number;
+  /** The document (conversation) the fact came from, when known. */
+  source?: string | null;
+  /** The end of the span it is dated by ("in April" ends April 30), when later than `at` (ISO). */
+  until?: string | null;
   /**
    * Dated before the time the question names, and shown only because a balance carries
    * forward: it counts toward how many they had then, never as a thing done in that time.
@@ -94,12 +98,14 @@ export async function tally(deps: TallyDeps, scope: MemoryScope, viewer: Viewer,
 
   const pinned = request.knownAt ?? null;
   const found = await withScope(deps.pool, scope, viewer, async (tx) => {
-    const { rows: found } = await tx.query<{ id: string; text: string; tally: Tally; at: Date | string | null }>(
+    const { rows: found } = await tx.query<{ id: string; text: string; tally: Tally; at: Date | string | null; until: Date | string | null; source: string | null }>(
       // A thing told as done cannot have happened after it was told: a later date is a slip in
       // what was said ("I just went to a workshop on March 15", said on February 26), and the
       // day it was said stands in for it, so a question about the months before is not misled.
       `WITH t AS (
-         SELECT u.id, u.text, u.tally,
+         SELECT u.id, u.text, u.tally, u.document_id AS source,
+                CASE WHEN u.occurred_end > u.occurred_start AND u.occurred_start <= u.mentioned_at
+                     THEN least(u.occurred_end, u.mentioned_at) END AS until,
                 CASE WHEN u.tally->>'status' = 'done' AND u.occurred_start > u.mentioned_at THEN u.mentioned_at
                      ELSE coalesce(u.occurred_start, u.mentioned_at) END AS at
            FROM memory.memory_units u
@@ -108,10 +114,10 @@ export async function tally(deps: TallyDeps, scope: MemoryScope, viewer: Viewer,
                OR u.tally->>'kind' ILIKE ANY ($3::text[]) OR u.tally->>'item' ILIKE ANY ($3::text[]) OR u.text ILIKE ANY ($3::text[]))
           AND ($5::timestamptz IS NULL OR ${factAsOf("u", "$5")})
        )
-       SELECT id, text, tally, at FROM t ORDER BY at NULLS LAST, id LIMIT $4`,
+       SELECT id, text, tally, at, until, source FROM t ORDER BY at NULLS LAST, id LIMIT $4`,
       [scope.tenantId, scope.bankId, patterns, max, pinned?.toISOString() ?? null],
     );
-    return found.map((r) => ({ id: r.id, text: r.text, tally: r.tally, at: r.at === null ? null : new Date(r.at).toISOString(), told: 1 }));
+    return found.map((r) => ({ id: r.id, text: r.text, tally: r.tally, at: r.at === null ? null : new Date(r.at).toISOString(), told: 1, source: r.source, until: r.until === null ? null : new Date(r.until).toISOString() }));
     // As known at a moment, a fact superseded since is history now: read it, and let the moment decide.
   }, { history: pinned !== null });
   const asOf = request.asOf ?? new Date();
@@ -137,6 +143,23 @@ export async function tally(deps: TallyDeps, scope: MemoryScope, viewer: Viewer,
 
 const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
+/** Words of four letters or more that two names share: "animal", "shelter"; never "a", "for". */
+const sharesWord = (a: string, b: string) => {
+  const words = new Set(norm(a).split(" ").filter((w) => w.length >= 4));
+  return norm(b).split(" ").some((w) => words.has(w));
+};
+
+/** The same figure, in the same unit, from the same conversation, for things named alike. */
+function sameFigureSameTalk(a: TallyRow, b: TallyRow): boolean {
+  return (
+    !!a.source &&
+    a.source === b.source &&
+    a.tally.amount === b.tally.amount &&
+    a.tally.unit === b.tally.unit &&
+    sharesWord(a.tally.item, b.tally.item)
+  );
+}
+
 /**
  * One row per thing. A thing told in several conversations, or written as several facts, comes
  * back as several rows ("digital marketing workshop" five times, once with its $500): rows of
@@ -147,6 +170,9 @@ const norm = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").tri
  * someone gave, the fullest name, and the date of the row with the figure (else the earliest).
  * Two different things with the same name ("coffee" bought twice) would be merged too: a
  * small model telling those apart from repeats did worse than this rule on real conversations.
+ * Two figures are one thing only when one conversation gives the same figure twice for things
+ * named alike ("$2,000 for a local animal shelter", filed once as fundraising and once as a
+ * purchase): a small model writes one event as several facts, and kinds it does not keep apart.
  */
 export function mergeRows(rows: readonly TallyRow[]): TallyRow[] {
   const out: TallyRow[] = [];
@@ -160,7 +186,7 @@ export function mergeRows(rows: readonly TallyRow[]): TallyRow[] {
       if (o.tally.kind !== r.tally.kind) {
         // Bought, then assembled: one bookshelf. Across kinds only the same thing by its last
         // word ("IKEA bookshelf", "bookshelf"), and never two figures, which may both count.
-        if (o.tally.amount !== null && r.tally.amount !== null) return false;
+        if (o.tally.amount !== null && r.tally.amount !== null) return sameFigureSameTalk(o, r);
         return other === name || ` ${other}`.endsWith(` ${name}`) || ` ${name}`.endsWith(` ${other}`);
       }
       // Within a kind, a repeat may name the thing by another part of it: "wobbly leg" and
@@ -189,13 +215,19 @@ export function mergeRows(rows: readonly TallyRow[]): TallyRow[] {
   return out;
 }
 
+/** When a row's dating ends: the end of its span ("in April" ends April 30), else its day. */
+const lastDay = (r: TallyRow) => Date.parse(r.until ?? r.at!);
+
 /**
  * Only the rows inside the range the question names ("in the last four months", worked out in
- * code by recall's parser); every row when it names none. A row with no date is kept.
+ * code by recall's parser); every row when it names none. A row with no date is kept, and so is
+ * one dated by a span that reaches into the range ("last month", said on May 25, is all of April,
+ * and "the last month" asked on May 30 starts April 30): it may have happened inside it, and only
+ * the model reading it can tell.
  */
 export function inWindow(rows: readonly TallyRow[], w: { start: Date; end: Date } | null): TallyRow[] {
   if (!w) return [...rows];
-  return rows.filter((r) => r.at === null || (Date.parse(r.at) >= w.start.getTime() && Date.parse(r.at) <= w.end.getTime()));
+  return rows.filter((r) => r.at === null || (Date.parse(r.at) <= w.end.getTime() && lastDay(r) >= w.start.getTime()));
 }
 
 /**
@@ -206,7 +238,7 @@ export function upTo(rows: readonly TallyRow[], w: { start: Date; end: Date } | 
   if (!w) return [...rows];
   return rows
     .filter((r) => r.at === null || Date.parse(r.at) <= w.end.getTime())
-    .map((r) => (r.at !== null && Date.parse(r.at) < w.start.getTime() ? { ...r, before: true } : r));
+    .map((r) => (r.at !== null && lastDay(r) < w.start.getTime() ? { ...r, before: true } : r));
 }
 
 /** One line per row, numbered, oldest first: the date, what it is, and the fact it came from. */

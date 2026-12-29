@@ -4,7 +4,7 @@ import { SYSTEM } from "../../scope";
 import { createTestDatabase, TEST_DIMENSIONS, type TestDatabase } from "../../testing";
 import { hashEmbedder, scriptedAgent } from "../../testing/models";
 import { analyzeQueryTime } from "../../recall/temporal-query";
-import { inWindow, mergeRows, parsePicks, pickPrompt, parseTally, summarise, type TallyRow } from "..";
+import { inWindow, mergeRows, parsePicks, upTo, pickPrompt, parseTally, summarise, type TallyRow } from "..";
 
 /**
  * The ledger end to end: extraction writes each countable thing as a tally with its fact,
@@ -281,6 +281,32 @@ describe("one row per thing", () => {
     ]);
   });
 
+  it("one figure told twice in one conversation is one thing, even filed under two kinds", () => {
+    // One conversation about a fundraiser gave these two rows; counted apart, $2,000 became $4,000.
+    const said = (item: string, kind: string, amount: number, source: string | null): TallyRow => ({
+      id: `${item}/${source}`,
+      text: `The user raised $${amount} for a ${item}.`,
+      at: "2023-01-20T00:00:00Z",
+      tally: { kind, item, status: "done", amount, unit: "USD", quantity: null },
+      told: 1,
+      source,
+    });
+    const merged = mergeRows([
+      said("local animal shelter", "fundraising", 2000, "talk-1"),
+      said("funds raised for local animal shelter", "purchase", 2000, "talk-1"),
+      // Not the same: another conversation, another figure, or nothing named alike.
+      said("animal shelter gala", "purchase", 2000, "talk-2"),
+      said("shelter bake sale", "purchase", 250, "talk-1"),
+      said("concert tickets", "purchase", 2000, "talk-1"),
+    ]);
+    expect(merged.map((r) => [r.tally.item, r.told])).toEqual([
+      ["funds raised for local animal shelter", 2],
+      ["animal shelter gala", 1],
+      ["shelter bake sale", 1],
+      ["concert tickets", 1],
+    ]);
+  });
+
   it("does not merge names that only share part of a word, or things of different status", () => {
     const planned = { ...row("art class", null), tally: { ...row("art class", null).tally, status: "planned" as const } };
     expect(mergeRows([row("art class", null), row("smart classroom", null), planned])).toHaveLength(3);
@@ -292,6 +318,17 @@ describe("one row per thing", () => {
     const w = analyzeQueryTime("How much did I spend on workshops in the last four months?", asOf);
     expect(inWindow(rows, w && w !== "none" ? w : null).map((r) => r.tally.item)).toEqual(["b", "c", "d"]);
     expect(inWindow(rows, null)).toHaveLength(4);
+  });
+
+  it("keeps a thing dated by a span that reaches into the range: it may have happened inside it", () => {
+    // "I got it last month", said on May 25, is all of April; "in the last month", asked on May 30, starts April 30.
+    const asOf = new Date("2023-05-30T21:00:00Z");
+    const w = analyzeQueryTime("How many plants did I acquire in the last month?", asOf);
+    const april = { ...row("snake plant", "2023-04-01T00:00:00Z"), until: "2023-04-30T00:00:00Z" };
+    const march = { ...row("fern", "2023-03-01T00:00:00Z"), until: "2023-03-31T00:00:00Z" };
+    const range = w && w !== "none" ? w : null;
+    expect(inWindow([april, march, row("peace lily", "2023-05-06T00:00:00Z")], range).map((r) => r.tally.item)).toEqual(["snake plant", "peace lily"]);
+    expect(upTo([april], range)[0]?.before).toBeUndefined();
   });
 });
 
