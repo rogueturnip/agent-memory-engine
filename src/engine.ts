@@ -45,7 +45,8 @@ import { createDirective, deleteDirective, listDirectives, updateDirective, type
 import { withDiscovery, withScope, type SqlPool } from "./db";
 import { exportPerson, forgetPerson, type ForgetResult, type PersonMemoryExport } from "./people";
 import { forgetDocuments, type ForgetDocumentsResult } from "./documents";
-import { notFound } from "./errors";
+import { MemoryError, notFound } from "./errors";
+import { PROFILE_NAME, PROFILE_SOURCE_QUERY, profileId } from "./profile";
 import { uuidv7 } from "./ids";
 import { OperationsQueue, type JobTransport, type Operation, type OperationHandler, type QueueLogger, type RunResult } from "./operations";
 import { SYSTEM, assertScope, assertViewer, type MemoryScope } from "./scope";
@@ -166,6 +167,7 @@ export const SKILL_RULES: readonly SkillRule[] = [
   { job: "reflector", skill: "thin-evidence-answers", mode: "on-demand" },
   { job: "page-editor", skill: "mental-model-delta-edit", mode: "conditional", when: (c) => c["pass"] === "edit" },
   { job: "page-editor", skill: "mental-model-retraction", mode: "conditional", when: (c) => c["pass"] === "retraction" },
+  { job: "profiler", skill: "profile-writing", mode: "required" },
 ];
 
 /** A lost message is re-sent after this long untouched — longer than a transport's own redelivery (SQS visibility: 16 min). */
@@ -225,6 +227,19 @@ export interface MemoryEngine {
     /** Run the refresh pipeline now and return what it WOULD write. Persists nothing. */
     dryRun(scope: MemoryScope, actor: Actor, id: string, opts?: { mode?: "full" }): Promise<RefreshResult | null>;
   };
+  /**
+   * The always-on profile (issue #9): a short picture of the person, kept up to date after each
+   * consolidation, that recall (`include.profile`), reflect (`includeProfile`) and the Mastra
+   * processor (`profile: true`) put in front of every answer. One per visibility level; it is a
+   * mental model with a reserved id, written as a reader of exactly that level. Idempotent:
+   * the existing profile is returned as it is. Queues the first refresh unless `refresh: false`.
+   */
+  ensureProfile(scope: MemoryScope, actor: Actor, opts?: { visibility?: Visibility; refresh?: boolean }): Promise<MentalModel>;
+  /**
+   * Rewrite the profile at this visibility now, in this call (scripts and tests; normally consolidation
+   * keeps it fresh). `asOf` is the day the writer is told it is (default now), for replaying a history.
+   */
+  refreshProfile(scope: MemoryScope, actor: Actor, opts?: { visibility?: Visibility; asOf?: Date }): Promise<RefreshResult | null>;
   /**
    * Knowledge pages: mental models arranged in a folder tree, each a living
    * document edited from observations after every consolidation.
@@ -648,6 +663,37 @@ export function createMemoryEngine(opts: MemoryEngineOptions): MemoryEngine {
         if (!(await getMentalModel(opts.pool, assertScope(scope), actor, id))) throw notFound("mental model not found");
         return refreshMentalModel(await refreshDeps(scope), id, { mode: refreshOpts?.mode, dryRun: true });
       },
+    },
+    async ensureProfile(scope, actor, profileOpts) {
+      const visibility = assertVisibility(profileOpts?.visibility ?? TENANT_VISIBLE);
+      const id = profileId(visibility);
+      const existing = await getMentalModel(opts.pool, assertScope(scope), actor, id);
+      if (existing) return existing;
+      let m: MentalModel;
+      try {
+        m = await createMentalModel(opts.pool, scope, actor, opts.embed, {
+          id,
+          name: PROFILE_NAME,
+          sourceQuery: PROFILE_SOURCE_QUERY,
+          visibility,
+          maxTokens: 1024,
+          trigger: { refresh_after_consolidation: true },
+        });
+      } catch (err) {
+        // Two callers raced to create it: the other one won, which is the same outcome.
+        const raced = err instanceof MemoryError && err.code === "CONFLICT" ? await getMentalModel(opts.pool, scope, actor, id) : null;
+        if (raced) return raced;
+        throw err;
+      }
+      if (profileOpts?.refresh !== false) await submitRefresh(queue, opts.pool, scope, id);
+      return m;
+    },
+    async refreshProfile(scope, actor, profileOpts) {
+      const id = profileId(assertVisibility(profileOpts?.visibility ?? TENANT_VISIBLE));
+      if (!(await getMentalModel(opts.pool, assertScope(scope), actor, id))) throw notFound("profile not found");
+      const deps = await refreshDeps(scope);
+      const asOf = profileOpts?.asOf;
+      return refreshMentalModel(asOf ? { ...deps, now: () => asOf } : deps, id);
     },
     pages: {
       createFolder: (scope, actor, input) => createFolder(opts.pool, assertScope(scope), actor, input),

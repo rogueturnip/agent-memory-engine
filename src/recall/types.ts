@@ -53,6 +53,11 @@ export interface RecallRequest extends TagFilter {
      * retracted come back too, each marked with its `status`: what the person used to say.
      */
     history?: boolean;
+    /**
+     * Off by default. On, `profile` carries the always-on profile this viewer may read (issue #9):
+     * short lines about the person, each dated from the memories under it. Not with `knownAt`.
+     */
+    profile?: boolean;
   };
   minScores?: { semantic?: number; keyword?: number; reranker?: number; final?: number };
   /**
@@ -175,6 +180,8 @@ export interface RecallResult {
    * Hand it to the answering model so it does not do the date arithmetic itself.
    */
   timeWindow?: { start: string; end: string };
+  /** With `include.profile`: the viewer's profile, or null when there is none to show. */
+  profile?: { text: string; updatedAt: Date | null } | null;
   trace?: Record<string, unknown>;
 }
 

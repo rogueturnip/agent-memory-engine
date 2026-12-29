@@ -1,4 +1,5 @@
 import { withScope, type SqlPool, type Tx } from "../db";
+import { readProfile } from "../profile";
 import { earlierVersions } from "../supersession";
 import { invalidInput, notFound } from "../errors";
 import { assertViewer, assertVisibility, type MemoryScope, type Viewer } from "../scope";
@@ -221,7 +222,17 @@ function nonNegInt(v: number | undefined, fallback: number, what: string, allowM
  * system actor — so row-level security decides what this person can see in
  * every arm, including graph expansion and temporal spreading.
  */
+/**
+ * Recall, plus the viewer's always-on profile when `include.profile` asks for it (issue #9). The
+ * profile is what is true now, so a recall "as known at" a moment does not get one.
+ */
 export async function recall(deps: RecallDeps, scope: MemoryScope, viewer: Viewer, request: RecallRequest): Promise<RecallResult> {
+  const result = await recallFacts(deps, scope, viewer, request);
+  if (request.include?.profile === true && request.knownAt === undefined) result.profile = await readProfile(deps.pool, scope, viewer);
+  return result;
+}
+
+async function recallFacts(deps: RecallDeps, scope: MemoryScope, viewer: Viewer, request: RecallRequest): Promise<RecallResult> {
   assertViewer(viewer);
   const settings: RecallSettings = { ...DEFAULT_RECALL_SETTINGS, ...deps.settings };
   const now = (deps.now ?? (() => new Date()))();

@@ -6,6 +6,7 @@ import { Defer } from "../operations";
 import { buildTagSql } from "../recall/tags";
 import type { TagFilter, TagGroup } from "../recall/types";
 import { extractStructured, type ReflectRequest, type ReflectResult } from "../reflect";
+import { isProfileId, parseProfileReply, profileInput, profileSources, renderProfile, type Profile, type ProfileSource } from "../profile";
 import { SYSTEM, type MemoryScope, type Viewer, type Visibility } from "../scope";
 import type { SkillRegistry } from "../skills/registry";
 import { activationText } from "../skills/registry";
@@ -17,6 +18,7 @@ import {
   parseOperations,
   render,
   RETRACTION_OPS,
+  split,
   type MentalModelDocument,
   type OpLog,
   type Operation,
@@ -170,6 +172,23 @@ export async function isStale(pool: SqlPool, scope: MemoryScope, m: MentalModel)
 
 const TRANSIENT = /rate limit|429|5\d\d|timeout|timed out|ECONNRESET|ETIMEDOUT|overloaded/i;
 
+/** Preserve and fail: no content, structure, watermark, clock or source query changes — only the record. */
+async function failRefresh(deps: RefreshDeps, m: MentalModel, opts: RefreshOptions, reason: string, outcome: RefreshOutcome, cause?: unknown): Promise<never> {
+  const { scope } = deps;
+  if (!opts.dryRun) {
+    const transient = cause !== undefined && TRANSIENT.test(cause instanceof Error ? cause.message : String(cause));
+    await withScope(deps.pool, scope, SYSTEM, async (tx) => {
+      await tx.query(
+        `UPDATE memory.memory_mental_models SET reflect_response = $4, last_refresh_failed_at = CASE WHEN $5 THEN last_refresh_failed_at ELSE now() END
+          WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
+        [scope.tenantId, scope.bankId, m.id, JSON.stringify({ ...(m.reflectResponse ?? {}), outcome, refresh_skipped: reason }), transient],
+      );
+      await writeHistory(tx, scope, m, { kind: "failure", reason, outcome, transient });
+    });
+  }
+  throw new RefreshFailed(reason, outcome, cause);
+}
+
 export async function refreshMentalModel(deps: RefreshDeps, id: string, opts: RefreshOptions = {}): Promise<RefreshResult | null> {
   const { scope } = deps;
   const now = (deps.now ?? (() => new Date()))();
@@ -193,6 +212,9 @@ export async function refreshMentalModel(deps: RefreshDeps, id: string, opts: Re
     }
   }
 
+  // The profile (issue #9) is written by its own path: lines that cite memories, dated and rendered in code.
+  if (isProfileId(m.id)) return refreshProfile(deps, m, cutoff, opts);
+
   const warnings: string[] = [];
   const usage = { inputTokens: 0, outputTokens: 0 };
   const reader = readerFor(m.visibility);
@@ -211,21 +233,7 @@ export async function refreshMentalModel(deps: RefreshDeps, id: string, opts: Re
   }
   const lower = mode === "delta" ? (m.lastMemorySeenAt ?? m.lastRefreshedAt) : null;
 
-  const fail = async (reason: string, outcome: RefreshOutcome, cause?: unknown): Promise<never> => {
-    if (!opts.dryRun) {
-      const transient = cause !== undefined && TRANSIENT.test(cause instanceof Error ? cause.message : String(cause));
-      await withScope(deps.pool, scope, SYSTEM, async (tx) => {
-        // Preserve and fail: no content, structure, watermark, clock or source query — only the record.
-        await tx.query(
-          `UPDATE memory.memory_mental_models SET reflect_response = $4, last_refresh_failed_at = CASE WHEN $5 THEN last_refresh_failed_at ELSE now() END
-            WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
-          [scope.tenantId, scope.bankId, id, JSON.stringify({ ...(m.reflectResponse ?? {}), outcome, refresh_skipped: reason }), transient],
-        );
-        await writeHistory(tx, scope, m, { kind: "failure", reason, outcome, transient });
-      });
-    }
-    throw new RefreshFailed(reason, outcome, cause);
-  };
+  const fail = (reason: string, outcome: RefreshOutcome, cause?: unknown): Promise<never> => failRefresh(deps, m, opts, reason, outcome, cause);
 
   // §4.2 gather: the snapshot watermark, and whether there is anything to read at all.
   const { inWindow, unclamped } = await withScope(deps.pool, scope, reader, async (tx) => ({
@@ -372,6 +380,93 @@ export async function refreshMentalModel(deps: RefreshDeps, id: string, opts: Re
     );
   });
   return result;
+}
+
+// ── the profile (issue #9) ───────────────────────────────────────────────
+
+/** About 6000 tokens of the person's memories, newest first. */
+const PROFILE_INPUT_CHARS = 24_000;
+
+/**
+ * A profile refresh: the person's own memories (as the page's reader), one
+ * call to the profile writer for lines that cite them, then code checks the
+ * citations, dates each line and renders the text. Always a full rewrite: the
+ * profile is small, and a line is only as current as the memories under it.
+ */
+async function refreshProfile(deps: RefreshDeps, m: MentalModel, cutoff: Date, opts: RefreshOptions): Promise<RefreshResult> {
+  const { scope } = deps;
+  const usage = { inputTokens: 0, outputTokens: 0 };
+  const warnings: string[] = [];
+  const reader = readerFor(m.visibility);
+  const { sources, inWindow } = await withScope(deps.pool, scope, reader, async (tx) => ({
+    sources: await profileSources(tx, scope, { before: cutoff, maxChars: PROFILE_INPUT_CHARS }),
+    inWindow: await newestInScope(tx, scope, m, { lower: null, upper: cutoff }),
+  }));
+
+  let profile: Profile | null = null;
+  let reflectSkipped: string | null = null;
+  if (!sources.length) reflectSkipped = "no_sources_in_scope";
+  else {
+    try {
+      profile = await writeProfile(deps, sources, (deps.now ?? (() => new Date()))(), usage);
+    } catch (err) {
+      return failRefresh(deps, m, opts, "profile_writer_failed", "refresh_failed_error", err);
+    }
+    if (!profile) return failRefresh(deps, m, opts, "profile_reply_unreadable", "refresh_failed_empty_candidate");
+    if (!profile.lasting.length && !profile.current.length) return failRefresh(deps, m, opts, "empty_candidate", "refresh_failed_empty_candidate");
+  }
+
+  const rendered = profile ? renderProfile(profile) : null;
+  const document = rendered !== null ? split(rendered) : null;
+  const content = document ? render(document) : null;
+  const unchanged = content !== null && content === m.content;
+  const outcome: RefreshOutcome = content === null ? "content_preserved_no_new_facts" : unchanged ? "content_unchanged" : "content_written";
+  const result: RefreshResult = { outcome, mode: "full", fallbackReason: null, reflectSkipped, ops: [], warnings, document, usage };
+  if (opts.dryRun) return result;
+
+  const cited = new Set(profile ? [...profile.lasting, ...profile.current].flatMap((l) => l.cites) : []);
+  const basedOn = sources.filter((s) => cited.has(s.id)).map((s) => ({ id: s.id, text: s.text, type: s.type, context: null }));
+  const reflectResponse: Record<string, unknown> = profile
+    ? { text: null, based_on: basedOn, profile, outcome, ops: [], reflect_skipped: null, delta_applied: false, document_tokens: tokensOf(content!), document_budget: m.maxTokens, warnings }
+    : { ...(m.reflectResponse ?? {}), outcome, reflect_skipped: reflectSkipped, warnings };
+  const vector = content !== null && !unchanged ? await embedModel(deps.embed, m.name, content) : null;
+  await withScope(deps.pool, scope, SYSTEM, async (tx) => {
+    const watermark = inWindow && (!m.lastMemorySeenAt || inWindow > m.lastMemorySeenAt) ? inWindow : m.lastMemorySeenAt;
+    if (content !== null && !unchanged) {
+      await writeHistory(tx, scope, m, { kind: "version", previous_content: m.content, previous_reflect_response: slimResponse(m.reflectResponse) });
+    }
+    await tx.query(
+      `UPDATE memory.memory_mental_models
+          SET content = coalesce($4, content), structured_content = coalesce($5::jsonb, structured_content), embedding = coalesce($6::vector, embedding),
+              reflect_response = $7, last_refreshed_source_query = $8, last_memory_seen_at = $9, last_refreshed_at = now(), last_refresh_failed_at = NULL,
+              last_full_refreshed_at = now()
+        WHERE tenant_id = $1 AND bank_id = $2 AND id = $3`,
+      [scope.tenantId, scope.bankId, m.id, content, document ? JSON.stringify(document) : null, vector, JSON.stringify(reflectResponse), m.sourceQuery, watermark],
+    );
+  });
+  return result;
+}
+
+/** One call to the profile writer, with one corrective retry when the reply is not the expected JSON. */
+async function writeProfile(deps: RefreshDeps, sources: readonly ProfileSource[], today: Date, usage: { inputTokens: number; outputTokens: number }): Promise<Profile | null> {
+  const messages: { role: "system" | "user" | "assistant"; content: string }[] = [
+    ...deps.skills.resolve("profiler").preactivated.map((s) => ({ role: "system" as const, content: activationText(s) })),
+    { role: "user", content: profileInput(sources, today) },
+  ];
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const out = await deps.writer.generate(messages as never, { modelSettings: { temperature: 0, maxRetries: 1 } } as never);
+    const u = (out as { totalUsage?: { inputTokens?: number; outputTokens?: number } }).totalUsage;
+    usage.inputTokens += u?.inputTokens ?? 0;
+    usage.outputTokens += u?.outputTokens ?? 0;
+    const raw = (out as { text?: string }).text ?? "";
+    const parsed = parseProfileReply(raw, sources);
+    if (parsed) return parsed;
+    messages.push(
+      { role: "assistant", content: raw },
+      { role: "user", content: 'Your reply could not be read. Reply again with one JSON object {"lasting": [{"text": "...", "cites": ["m1"]}], "current": [...]} and nothing else.' },
+    );
+  }
+  return null;
 }
 
 function refreshContext(m: MentalModel, mode: "full" | "delta"): string {

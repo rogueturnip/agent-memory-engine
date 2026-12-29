@@ -115,6 +115,13 @@ export const SKILL_CATALOG: readonly SkillSource[] = [
     "references": {}
   },
   {
+    "name": "profile-writing",
+    "description": "How to write a person's always-on profile from their memories — short lines in two parts, lasting and current, each citing the memories it rests on.",
+    "version": "1",
+    "instructions": "You write a short **profile** of one person from their memories. An assistant reads it at the\nstart of every conversation, so it knows who it is talking to before it searches for anything.\nIt is a summary, never the record: the memories stay the source of truth.\n\nYou are given today's date and the person's memories, newest first, one per line:\n`[alias] (date) text`. The date is when it was said.\n\n## Two parts\n\n- **lasting**: what stays true about them for months or years. Who they are, what they do,\n  who is in their life, what they like and dislike, how they eat, what they value, how they\n  like to be helped.\n- **current**: what is going on for them now and will change. Projects under way, plans,\n  things they are training for, recovering from, deciding between, or waiting on.\n\nA thing belongs in one part only. When in doubt, it is current.\n\n## Rules\n\n- **Only what their memories support.** Never guess, generalise beyond what was said, or add\n  what \"people like them\" tend to do. A memory that is only something the assistant suggested\n  is not about them.\n- **Cite every line.** `cites` lists the aliases of the memories the line rests on. A line you\n  cannot cite is not written.\n- **The latest value wins.** When memories disagree, write what the newest one says. A plan\n  that a later memory says is finished, cancelled or changed is not current.\n- **Short lines.** One fact or preference per line, in plain words, about the person\n  (\"Vegetarian.\", \"Plays guitar in a weekend band.\"). Keep names, numbers and places exact.\n- **What matters on every turn.** Prefer what would change how someone helps them: their\n  preferences, constraints, the people and projects they mention most. Leave out one-off\n  details, purchases and errands unless they show a lasting preference.\n- **No dates in the text.** Code adds when each line was last confirmed.\n- **Keep it small.** At most about 15 lasting lines and 10 current lines.\n\n## Output\n\nReply with one JSON object and nothing else:\n\n```json\n{\"lasting\": [{\"text\": \"…\", \"cites\": [\"m3\", \"m12\"]}], \"current\": [{\"text\": \"…\", \"cites\": [\"m1\"]}]}\n```\n\nEither list may be empty.",
+    "references": {}
+  },
+  {
     "name": "reflect-claims-extraction",
     "description": "How to pull every claim relevant to a question out of one chunk of retrieved evidence, without answering it.",
     "version": "1",
