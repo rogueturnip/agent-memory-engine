@@ -334,6 +334,11 @@ describe("one row per thing", () => {
 
 describe("pickPrompt", () => {
   const rows: TallyRow[] = [{ id: "a", text: "x", at: null, told: 1, tally: { kind: "trip", item: "Paris", status: "done", amount: null, unit: null, quantity: null } }];
+  it("tells the model a total they have is not a thing they got or did", () => {
+    const held: TallyRow[] = [{ ...rows[0]!, tally: { ...rows[0]!.tally, kind: "plant", item: "peace lily", quantity: 1, basis: "total" } }];
+    expect(pickPrompt("How many plants did I acquire in the last month?", held, new Date(), true)).toContain("never a \"they have N\" row");
+  });
+
   it("tells the model the dates are settled when code applied the question's range", () => {
     expect(pickPrompt("How many trips in the last year?", rows, new Date(), true)).toContain("do not leave one out for its date");
     expect(pickPrompt("How many trips?", rows, new Date())).toContain("Only rows inside any time the question names.");

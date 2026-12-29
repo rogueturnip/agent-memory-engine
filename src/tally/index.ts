@@ -282,6 +282,7 @@ export function pickPrompt(question: string, rows: readonly TallyRow[], asOf: Da
       ? [
           "- \"They have N\" is how many they had on that day. For how many they have, or had at a time, pick it and every row that adds to it or takes from it, before or after it; the sum is worked out for you.",
           "- A thing no longer theirs counts as a thing done when the question asks what they sold, gave away or lost.",
+          "- For what they got, made or did (bought, acquired, baked, attended), count those things, never a \"they have N\" row: what they have is not what they got.",
         ]
       : []),
     "- A planned or cancelled thing counts only when the question asks about plans or cancellations.",
@@ -352,7 +353,11 @@ export function balance(counted: readonly TallyRow[]): Ledger | null {
   const included: TallyRow[] = [];
   for (const r of counted) {
     if (r.tally.basis === "total") continue;
-    const inBalance = accounts.some((a) => (sameItem(a.tally, r.tally) || a.tally.kind === r.tally.kind) && time(a) >= time(r));
+    // A later total holds a thing got before it only when it is at least as many: "they have 1"
+    // cannot already hold a purchase of 2.
+    const inBalance = accounts.some(
+      (a) => (sameItem(a.tally, r.tally) || a.tally.kind === r.tally.kind) && time(a) >= time(r) && (a.tally.quantity ?? 0) >= (r.tally.quantity ?? 1),
+    );
     if (inBalance) included.push(r);
     else entries.push({ row: r, change: (r.tally.basis === "out" ? -1 : 1) * (r.tally.quantity ?? 1) });
   }

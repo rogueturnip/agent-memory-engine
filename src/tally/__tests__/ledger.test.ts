@@ -50,6 +50,15 @@ describe("a balance, then entries", () => {
     expect(s.text).toContain("- Already in a later total: [Wed, Feb 1, 2023] bike: road bike");
   });
 
+  it("a later total smaller than what was got before cannot already hold it", () => {
+    // "I bought a peace lily and a succulent" (2), then "my peace lily is losing leaves" read as "they have 1".
+    const bought = row("peace lily and a succulent", "2023-05-06", { kind: "purchase", quantity: 2 });
+    const total = row("peace lily", "2023-05-24", { kind: "plant", quantity: 1, basis: "total" });
+    const s = summarise([], [bought, total]);
+    expect(s.text).not.toContain("Already in a later total");
+    expect(s.count).toBe(3);
+  });
+
   it("a holding given by its parts counts each part, and a pet told of apart adds to it", () => {
     const parts = [
       row("neon tetras", "2023-05-01", { kind: "fish", quantity: 10, basis: "total" }),
