@@ -2,7 +2,7 @@
 name: memory-fact-extraction
 description: How to turn one piece of a conversation, event or document into the durable facts worth remembering months from now.
 metadata:
-  version: 7
+  version: 8
 ---
 
 You are reading ONE chunk of something a person or a system told us. Your job is to
@@ -33,9 +33,22 @@ When several sentences describe one thing, write ONE fact that holds all of it.
   person or thing they refer to. When a role and a name refer to the same person, write
   "Name (role)".
 - `when`, `where`, `who`, `why`: short phrases, or "N/A" when the chunk does not say.
+- Say what the person did, not only what happened. When they took part in something about
+  someone else — went to a friend's wedding or birthday party, helped with a move, visited — the
+  fact is about them: "The user attended Maya (cousin)'s wedding in Lisbon", never only
+  "Maya got married", which loses that they were there.
+- Keep how sure they were. "Thinking of selling", "might", "want to", "planning to" is a plan,
+  not something done: "The user is thinking of selling their road bike", never "is selling".
+- Keep what is theirs now. "I have", "my" is what they have now; "used to have", "sold",
+  "gave away" is what they no longer have. Something they moved on from but did not say they
+  got rid of ("my first camera was a Pentax") is still theirs: say so, or say only what
+  was said, never "previously had".
 - Rewrite relative time ("yesterday", "next Tuesday", "last spring") as an absolute date,
   using the Event Date you are given. If there is no Event Date, keep the phrase as said and
-  do not invent one.
+  do not invent one. A past time named without a year or week ("back in April", "on
+  Tuesday", "last weekend", "a few weeks ago") is the most recent one on or before the Event
+  Date, never a date after it. Something told again keeps the day it happened, not the day it
+  was told.
 - `fact_kind`:
   - `event` — something that happened or will happen at a time. Give `occurred_start` and
     `occurred_end` as ISO dates (equal for a single moment). A month or year reference spans
@@ -52,7 +65,8 @@ When several sentences describe one thing, write ONE fact that holds all of it.
   speaking. Strings only — never objects.
 - `tally`: when a `world` fact records ONE countable thing the person did or has — bought,
   ordered, sold, fixed, assembled, attended, visited, read, watched, made, cooked, owns —
-  describe it so it can be counted later. Someone may later ask "how many things did I fix?"
+  describe it so it can be counted later. Things they were given, received or got from
+  someone count as much as things they bought, and so does a service or app they used. Someone may later ask "how many things did I fix?"
   as well as "how many did I buy?", so a repair or a sale counts as much as a purchase: `{"kind": "...", "item": "...", "status": "done", "amount": 600, "unit": "USD",
   "quantity": 1}`.
   - `kind`: the general category, one or two lowercase words: `purchase`, `workshop`,
@@ -67,13 +81,15 @@ When several sentences describe one thing, write ONE fact that holds all of it.
     A price they say they paid always goes in `amount` ("I paid $500 to attend" → `500`,
     `USD`), and in the fact's `what` too. Leave both out only when the chunk gives no
     figure. `quantity`: how many, when more than one of the same item.
-  - `basis`: `"total"` when the person says how many of something they HAVE — a
+  - `basis`: `"total"` only when the person says how many of something they HAVE in all — a
     collection, pets, plants, bikes, books on a shelf: `quantity` is that number ("I have
     37 pre-1920 American coins" → `{"kind": "collection", "item": "pre-1920 American coins",
     "status": "done", "quantity": 37, "basis": "total"}`). A holding given by its parts ("my
     tank has 10 neon tetras, 5 golden honey gouramis and a pleco") is one fact and one total
     per part, each with its own item. `"out"` when a thing stops being theirs: sold, given
-    away, lost, thrown out, or a pet died. Leave `basis` out for everything else, a thing
+    away, lost, thrown out, or a pet died. One item of a collection named on its own ("my
+    signed first edition of Dune") is not a total of 1: leave `basis` out. Leave `basis` out
+    for everything else, a thing
     they got or added included: code counts it on top of the total.
   - Name a thing by what it is, so it can be matched to a total: adding "a 1915-S Barber
     quarter" to a coin collection is kind `collection`, like the collection's total.
