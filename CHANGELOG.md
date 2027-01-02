@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+### Minor Changes
+
+- [#36](https://github.com/rogueturnip/agent-memory-engine/pull/36) [`d410335`](https://github.com/rogueturnip/agent-memory-engine/commit/d4103356fb658a206c96b9184e7c9d980ef7d169) Thanks [@rogueturnip](https://github.com/rogueturnip)! - Counting from memory: one figure told twice in one conversation is counted once, and a thing dated by a span that reaches into the question's range ("last month", meaning all of April) is no longer cut. A "they have N" total is never counted as things they got, made or did, and a later total cannot hold more than it says. Fact extraction keeps who took part, whether something was only planned, what is still theirs, and puts a past date without a year on or before the day it was said.
+
+### Patch Changes
+
+- [#37](https://github.com/rogueturnip/agent-memory-engine/pull/37) [`2d3e269`](https://github.com/rogueturnip/agent-memory-engine/commit/2d3e269706b88d0c07fd995a2be12f6427ed3fdb) Thanks [@rogueturnip](https://github.com/rogueturnip)! - README: LongMemEval-S results for 0.4.0 — 81% on 80 questions (two runs), all local with Gemma 4 26B, by question type with ranges.
+
+- [#34](https://github.com/rogueturnip/agent-memory-engine/pull/34) [`0c79e19`](https://github.com/rogueturnip/agent-memory-engine/commit/0c79e19966981acd18344adbef6c66bf924e325e) Thanks [@rogueturnip](https://github.com/rogueturnip)! - Reflect no longer goes round in circles. A call with the same tool and input as one already answered is not run again: the model is told its result is already above. After a repeat, reflect forces the first search it skipped (observations, then recall), even after a fresh knowledge page released the forced order. With nothing left to search, a second repeat ends the search and the answer is written from what was found. A small model on a hosted gateway once read the same page for every step and never reached recall, answering "no record" to half of 50 questions.
+
 ## 0.3.0
 
 ### Minor Changes
