@@ -126,19 +126,39 @@ about 20 to 40 cents per 50 answers. The hosted models' misses differ in kind: L
 ### The harder variant: LongMemEval-S
 
 In the `s` variant each question comes with about 50 conversations (roughly 122,000 tokens), and
-only a few of them hold the answer. Most published scores are on `s`. A first sample of 6 questions,
-one per type, all local with the same models: **6 of 6** right, graded by Gemma and by Qwen3-32B.
-That is a timing sample, not a score: one question is 17 points.
+only a few of them hold the answer. Most published scores are on `s`.
+
+Release 0.4.0, every model local through Ollama, $0, the same models as above: Gemma 4 26B stores
+and answers, Qwen3-32B grades. 80 questions, 9 to 21 of each type, each stored from all of its
+conversations and answered twice. The ranges are 95% Wilson intervals:
+
+| Question type | Answers | 0.3.0 (one run) | 0.4.0 (two runs) |
+|---|---|---|---|
+| Single session, what the user said | 42 | 86% | **100%** (92–100) |
+| Knowledge updates | 20 | 90% | **95%** (76–99) |
+| Temporal reasoning | 20 | 90% | 75% (53–89) |
+| Single session, what the assistant said | 20 | 90% | 70% (48–85) |
+| Single session, the user's preferences | 18 | 78% | 72% (49–88) |
+| Across sessions | 40 | 50% | **68%** (52–80) |
+| **All** | **160** | **78%** | **81%** (74–87), 83% and 80% |
+
+- **Counting across conversations is what moved**, from 50% to 68%. The count now treats "I have
+  3 plants" as what someone has, never as things they got, and the facts keep who took part,
+  what was only planned and what is still theirs.
+- **The drops in temporal and assistant questions are mostly one run against the other:** most
+  of those misses are right in one run and wrong in the other. One is real: "I've just
+  downloaded" was stored as "before" that day instead of on it. The fix is in the next release.
+- **No false answers to the unanswerable:** the 3 questions whose answer was never said were
+  answered "not recorded" in both runs. **No leaks:** 0 facts reached a probe from another tenant.
+- **For scale:** published systems reach 94–95% on `s` with hosted models answering (see the
+  comparison with Mastra below). These scores are from a 26B model on a laptop.
 
 | Per question | Measured |
 |---|---|
-| Storing | about 70 minutes on a laptop, 556 to 838 facts |
+| Storing | about 50 minutes on a laptop, about 800 facts |
 | Tokens while storing | about 1.4 million read, 140,000 written |
 | Answering | about 35,000 tokens read |
-| Database | about 54 MB |
-
-A run of 150 questions in the benchmark's mix of types is under way, all local; its score goes here
-when it is done.
+| Recall time | 343–402 ms median |
 
 ### With hosted models, earlier (0.1.2)
 
@@ -697,12 +717,12 @@ differ:
 | Where it came from | Each memory names its thread, document or external source | Semantic recall returns the messages; OM links to sources only in retrieval mode |
 | Erasure | Export and erase one person across a tenant | Delete threads and messages |
 | Cost while storing | One extraction call per turn (any model you choose) | OM runs its Observer and Reflector as the thread grows |
-| LongMemEval (published) | Oracle variant, held-out questions: 93% on Haiku 5.5 (20); 88–90% on a local Gemma 4 26B (50) (above) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
+| LongMemEval (published) | S variant: 81% on 80 questions with a local Gemma 4 26B answering; oracle variant: 94% on 100 held-out questions (above) | OM: 94.87% on `longmemeval_s` (500 questions) with gpt-5-mini answering; 84.23% with gpt-4o |
 
 Mastra's figures are its own (mastra.ai/research/observational-memory, February 2026), on the
-harder S variant, the full 500 questions and a different judge. This engine's are on the oracle
-variant and a smaller sample, so the two scores are **not comparable**. An S-variant run on local
-models is planned for 0.3.0.
+S variant, the full 500 questions, hosted models and a different judge. This engine's S score is
+on 80 questions with a local 26B model answering and Qwen3-32B grading, so the two are **not
+directly comparable**.
 
 ### Recalled memory is information, not instructions
 
